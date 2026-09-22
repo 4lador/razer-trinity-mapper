@@ -61,5 +61,9 @@ run-daemon:
 run-gui:
 	cargo run -p trinity-gui
 
+# Build and upload the OBS package sources (needs ~/.netrc for api.opensuse.org)
+publish-obs:
+	./scripts/publish-obs.sh
+
 # Run every check
 check: fmt lint test arch lang
