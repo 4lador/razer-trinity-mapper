@@ -6,6 +6,7 @@ Summary:        Razer Naga Trinity 12-button remapper for Linux
 License:        GPL-3.0-or-later
 URL:            https://github.com/4lador/razer-trinity-mapper
 Source0:        %{name}-%{version}.tar.gz
+Source1:        vendor.tar.zst
 
 BuildRequires:  cargo
 BuildRequires:  pkgconfig(xkbcommon)
@@ -19,7 +20,7 @@ the kernel level (evdev grab + uinput injection). Includes an Iced GUI,
 a headless daemon started at login and a CLI (trinity-ctl).
 
 %prep
-%autosetup -n %{name}-%{version}
+%autosetup -n %{name}-%{version} -a1
 
 %build
 cargo build --release --offline --frozen
