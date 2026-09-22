@@ -10,12 +10,23 @@
 #       machine api.opensuse.org login <user> password <pass>
 #   - cargo, curl and tar with zstd support on PATH
 #
-# Usage: just publish-obs   (from the repository root)
+# Usage:
+#   scripts/publish-obs.sh              # build + upload
+#   scripts/publish-obs.sh --dry-run    # build only, artifacts in target/obs
 set -euo pipefail
 
 OBS_API="https://api.opensuse.org"
 OBS_PROJECT="home:4lador:razer-trinity-mapper"
 OBS_PACKAGE="razer-trinity-mapper"
+DIST="target/obs"
+
+DRY_RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) DRY_RUN=1 ;;
+        *)         echo "unknown option: $arg"; exit 1 ;;
+    esac
+done
 
 cd "$(git rev-parse --show-toplevel)"
 
@@ -28,26 +39,32 @@ if [ -z "$VERSION" ] || [ "$VERSION" != "$SPEC_VERSION" ]; then
 fi
 
 SRC="razer-trinity-mapper-$VERSION.tar.gz"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
 
 echo "==> building $SRC (git archive HEAD)"
-git archive --format=tar.gz --prefix="razer-trinity-mapper-$VERSION/" -o "$TMP/$SRC" HEAD
+rm -rf "$DIST"
+mkdir -p "$DIST"
+git archive --format=tar.gz --prefix="razer-trinity-mapper-$VERSION/" -o "$DIST/$SRC" HEAD
 
-echo "==> vendoring dependencies (cargo vendor)"
+echo "==> vendoring dependencies (cargo vendor --locked)"
 (
-    cd "$TMP"
+    cd "$DIST"
     tar -xzf "$SRC"
     cd "razer-trinity-mapper-$VERSION"
     cargo vendor --locked vendor > ../cargo-config
     mkdir -p .cargo
     mv ../cargo-config .cargo/config
-    cd ..
-    tar --zstd -cf "$TMP/vendor.tar.zst" -C "razer-trinity-mapper-$VERSION" vendor .cargo
 )
+tar --zstd -cf "$DIST/vendor.tar.zst" -C "$DIST/razer-trinity-mapper-$VERSION" vendor .cargo
+rm -rf "$DIST/razer-trinity-mapper-$VERSION"
+
+if [ "$DRY_RUN" = 1 ]; then
+    echo "Dry run: uploads skipped, artifacts kept in $DIST"
+    ls -la "$DIST"
+    exit 0
+fi
 
 echo "==> uploading to $OBS_PROJECT/$OBS_PACKAGE"
-for f in "packaging/obs/razer-trinity-mapper.spec" "$TMP/$SRC" "$TMP/vendor.tar.zst"; do
+for f in "packaging/obs/razer-trinity-mapper.spec" "$DIST/$SRC" "$DIST/vendor.tar.zst"; do
     name="$(basename "$f")"
     echo "    PUT $name"
     curl --netrc -fsSL -X PUT --data-binary "@$f" \
