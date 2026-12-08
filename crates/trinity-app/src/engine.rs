@@ -213,9 +213,7 @@ impl<S: InputEventSource, O: OutputEventSink> Engine<S, O> {
                 actions.push(forwarded(event));
             }
         } else if let Some(translator) = self.translator.as_mut() {
-            for event in &events {
-                actions.extend(translator.translate(event));
-            }
+            actions.extend(translator.translate_batch(&events));
         }
         if !actions.is_empty() {
             self.sink.emit(&actions)?;
@@ -235,7 +233,7 @@ fn forwarded(event: &InputEvent) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{BTN_LEFT, KEY_PRESS};
+    use crate::event::{BTN_LEFT, KEY_PRESS, KEY_RELEASE};
     use crate::testing::{FakeSink, FakeSource};
     use crate::testkit::{full_calibration, node, profile_fixture};
 
@@ -638,6 +636,43 @@ mod tests {
         assert_eq!(
             calibration.get(Button::new(11).unwrap()).map(|c| c.code()),
             Some(111)
+        );
+    }
+
+    #[test]
+    fn run_once_swallows_chord_companion_codes() {
+        // Real firmware chord on button 11: [shift, grave] arrives as
+        // one report; the mapped button 11 must emit only its combo.
+        let mut source = FakeSource::new();
+        source.push_batch(vec![
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 110, KEY_PRESS),
+        ]);
+        source.push_batch(vec![
+            InputEvent::key(node(), 111, KEY_RELEASE),
+            InputEvent::key(node(), 110, KEY_RELEASE),
+        ]);
+        let mut engine = Engine::new(source, FakeSink::new());
+        engine.start(&[node()], &Caps::new()).unwrap();
+        engine.set_calibration(full_calibration()).unwrap();
+        engine
+            .set_profile(profile_fixture(&[(11, Vec::new(), KeyCode::KEY_P)]))
+            .unwrap();
+        engine.run_once().unwrap();
+        engine.run_once().unwrap();
+        let sink = &engine.sink;
+        assert_eq!(
+            sink.emitted(),
+            vec![
+                Action::Key {
+                    key: KeyCode::KEY_P,
+                    pressed: true
+                },
+                Action::Key {
+                    key: KeyCode::KEY_P,
+                    pressed: false
+                },
+            ]
         );
     }
 
