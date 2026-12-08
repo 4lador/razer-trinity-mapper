@@ -232,7 +232,10 @@ recalibration from Settings → Diagnostics.
 3. **First run**: launch the guided calibration and press the side buttons
    1 → 12 once.
 4. Click a grid cell and press the key to assign (hold modifiers to build
-   combos like `Ctrl+1`). Right-click a cell to clear it.
+   combos like `Ctrl+1`). Right-click a cell to clear it. Some side
+   buttons emit firmware chords in one report (e.g. button 11 sends
+   `Shift`+`` ² ``): when such a button is mapped, the companion codes
+   are swallowed; unmapped buttons keep the raw passthrough.
 5. The **active** toggle enables/disables remapping on the fly.
 
 Profiles live in `~/.config/razer-trinity-mapper/` (one TOML file per

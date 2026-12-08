@@ -371,6 +371,31 @@ mod tests {
     }
 
     #[test]
+    fn multi_modifier_combo_roundtrip() {
+        // Lock-in for ALT+CTRL+A style mappings: three modifiers must
+        // survive serialization in canonical order (Ctrl, Shift, Alt).
+        let temp = TempDir::new("combos");
+        let mut repo = TomlProfileRepository::new(&temp.0);
+        let mut profile = Profile::new("combos").unwrap();
+        profile.set_mapping(
+            Button::new(5).unwrap(),
+            KeyCombination::new(
+                vec![Modifier::LeftAlt, Modifier::LeftCtrl, Modifier::LeftShift],
+                KeyCode::KEY_A,
+            )
+            .unwrap(),
+        );
+        repo.save(&profile).unwrap();
+
+        let raw = fs::read_to_string(temp.0.join("combos.toml")).unwrap();
+        assert!(raw.contains("key = \"KEY_A\""));
+        assert!(raw.contains("\"KEY_LEFTCTRL\""));
+        assert!(raw.contains("\"KEY_LEFTSHIFT\""));
+        assert!(raw.contains("\"KEY_LEFTALT\""));
+        assert_eq!(repo.load("combos").unwrap(), profile);
+    }
+
+    #[test]
     fn unknown_key_name_is_reported() {
         let temp = TempDir::new("badkey");
         let repo = TomlProfileRepository::new(&temp.0);

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use trinity_core::key::KeyCode;
 use trinity_core::node::NodeId;
@@ -12,10 +12,17 @@ use crate::event::{Action, EV_KEY, InputEvent, KEY_PRESS, KEY_RELEASE};
 /// translated to key combinations. Injected codes are reference-counted:
 /// two buttons holding the same key or modifier inject it once and release
 /// it only when the last holder releases.
+///
+/// Firmware chords: some Trinity buttons emit several codes per press
+/// in a single kernel report (button 11 sends `Shift`+`` ² ``). The
+/// first mapped press of a batch owns the whole batch on its node;
+/// the other key presses are companion codes, swallowed and tracked
+/// as ghosts so their releases are swallowed too.
 pub struct Translator {
     table: TranslationTable,
     held: HashMap<(NodeId, u16), Vec<KeyCode>>,
     down: HashMap<KeyCode, u32>,
+    ghost: HashSet<(NodeId, u16)>,
 }
 
 impl Translator {
@@ -24,6 +31,7 @@ impl Translator {
             table,
             held: HashMap::new(),
             down: HashMap::new(),
+            ghost: HashSet::new(),
         }
     }
 
@@ -42,7 +50,9 @@ impl Translator {
         if event.event_type != EV_KEY {
             return vec![forwarded(event)];
         }
-        let Self { table, held, down } = self;
+        let Self {
+            table, held, down, ..
+        } = self;
         let Some((_, combination)) = table.lookup(&event.node, event.code) else {
             return vec![forwarded(event)];
         };
@@ -98,6 +108,64 @@ impl Translator {
             .collect();
         self.down.clear();
         self.held.clear();
+        self.ghost.clear();
+        actions
+    }
+
+    /// Translates a read batch (one or more whole kernel reports).
+    ///
+    /// Per node, the first mapped key press owns the batch: every
+    /// other key press on that node — before or after the owner — is
+    /// a firmware companion code and is swallowed, its release too
+    /// through the ghost set. Nodes without a mapped press keep the
+    /// raw passthrough.
+    pub fn translate_batch(&mut self, events: &[InputEvent]) -> Vec<Action> {
+        let mut owner: HashMap<&NodeId, usize> = HashMap::new();
+        for (index, event) in events.iter().enumerate() {
+            let code = (event.node.clone(), event.code);
+            if event.is_key_press()
+                && !self.ghost.contains(&code)
+                && self.table.lookup(&event.node, event.code).is_some()
+            {
+                owner.entry(&event.node).or_insert(index);
+            }
+        }
+        let mut actions = Vec::new();
+        for (index, event) in events.iter().enumerate() {
+            if !event.is_key() {
+                actions.push(forwarded(event));
+                continue;
+            }
+            let ghost_code = (event.node.clone(), event.code);
+            let node_owner = owner.get(&event.node);
+            let is_owner = node_owner == Some(&index);
+            match event.value {
+                KEY_PRESS => {
+                    // A press passes through when it is the batch owner,
+                    // or when neither an owner nor an active ghost makes
+                    // it a companion; otherwise it is swallowed.
+                    let passes_through =
+                        is_owner || (node_owner.is_none() && !self.ghost.contains(&ghost_code));
+                    if passes_through {
+                        actions.extend(self.translate(event));
+                    } else {
+                        self.ghost.insert(ghost_code);
+                    }
+                }
+                KEY_RELEASE => {
+                    if self.ghost.remove(&ghost_code) {
+                        continue;
+                    }
+                    actions.extend(self.translate(event));
+                }
+                _ => {
+                    if self.ghost.contains(&ghost_code) {
+                        continue;
+                    }
+                    actions.extend(self.translate(event));
+                }
+            }
+        }
         actions
     }
 
@@ -346,6 +414,245 @@ mod tests {
                 Action::Key {
                     key: KeyCode::KEY_X,
                     pressed: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn companion_after_owner_is_swallowed() {
+        // Real button-11 chord shape: the mapped code is followed by a
+        // companion code in the same report.
+        let mut translator = translator(&[(11, Vec::new(), KeyCode::KEY_P)]);
+        let actions = translator.translate_batch(&[
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 110, KEY_PRESS),
+        ]);
+        assert_eq!(
+            actions,
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: true
+            }]
+        );
+        let actions = translator.translate_batch(&[
+            InputEvent::key(node(), 111, KEY_RELEASE),
+            InputEvent::key(node(), 110, KEY_RELEASE),
+        ]);
+        assert_eq!(
+            actions,
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: false
+            }]
+        );
+    }
+
+    #[test]
+    fn companion_before_owner_is_swallowed() {
+        let mut translator = translator(&[(11, Vec::new(), KeyCode::KEY_P)]);
+        let actions = translator.translate_batch(&[
+            InputEvent::key(node(), 110, KEY_PRESS),
+            InputEvent::key(node(), 111, KEY_PRESS),
+        ]);
+        assert_eq!(
+            actions,
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: true
+            }]
+        );
+    }
+
+    #[test]
+    fn companion_release_in_separate_batch_is_swallowed() {
+        let mut translator = translator(&[(11, Vec::new(), KeyCode::KEY_P)]);
+        translator.translate_batch(&[
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 110, KEY_PRESS),
+        ]);
+        assert!(
+            translator
+                .translate_batch(&[InputEvent::key(node(), 110, KEY_RELEASE)])
+                .is_empty()
+        );
+        assert_eq!(
+            translator.translate_batch(&[InputEvent::key(node(), 111, KEY_RELEASE)]),
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: false
+            }]
+        );
+    }
+
+    #[test]
+    fn unmapped_chord_without_mapped_owner_is_forwarded() {
+        // Buttons 10/11 unmapped: the raw firmware passthrough stands.
+        let mut translator = translator(&[]);
+        assert_eq!(
+            translator.translate_batch(&[
+                InputEvent::key(node(), 110, KEY_PRESS),
+                InputEvent::key(node(), 111, KEY_PRESS),
+            ]),
+            vec![
+                Action::Forward {
+                    event_type: EV_KEY,
+                    code: 110,
+                    value: KEY_PRESS
+                },
+                Action::Forward {
+                    event_type: EV_KEY,
+                    code: 111,
+                    value: KEY_PRESS
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn ghost_repeat_is_swallowed() {
+        let mut translator = translator(&[(11, Vec::new(), KeyCode::KEY_P)]);
+        translator.translate_batch(&[
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 110, KEY_PRESS),
+        ]);
+        assert!(
+            translator
+                .translate_batch(&[InputEvent::key(node(), 110, KEY_REPEAT)])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn set_table_clears_ghost_codes() {
+        let mut translator = translator(&[(11, Vec::new(), KeyCode::KEY_P)]);
+        translator.translate_batch(&[
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 110, KEY_PRESS),
+        ]);
+        translator.set_table(TranslationTable::default());
+        assert_eq!(
+            translator.translate_batch(&[InputEvent::key(node(), 110, KEY_PRESS)]),
+            vec![Action::Forward {
+                event_type: EV_KEY,
+                code: 110,
+                value: KEY_PRESS
+            }]
+        );
+    }
+
+    #[test]
+    fn second_mapped_press_of_a_batch_is_swallowed() {
+        // Two mapped buttons land in one read window: the batch owner
+        // wins, the other press is a companion by construction.
+        let mappings = vec![
+            (11u8, Vec::new(), KeyCode::KEY_P),
+            (12u8, Vec::new(), KeyCode::KEY_M),
+        ];
+        let mut translator = translator(&mappings);
+        let actions = translator.translate_batch(&[
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 112, KEY_PRESS),
+        ]);
+        assert_eq!(
+            actions,
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: true
+            }]
+        );
+        let actions = translator.translate_batch(&[
+            InputEvent::key(node(), 112, KEY_RELEASE),
+            InputEvent::key(node(), 111, KEY_RELEASE),
+        ]);
+        assert_eq!(
+            actions,
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: false
+            }]
+        );
+    }
+
+    #[test]
+    fn ghost_mapped_code_does_not_become_owner() {
+        // Buttons 10 and 11 both mapped: pressing 11 must not fire the
+        // 10 mapping through its chord companion; a physical press of
+        // 10 while 11 is held is lost (documented compromise).
+        let mappings = vec![
+            (10u8, Vec::new(), KeyCode::KEY_Q),
+            (11u8, Vec::new(), KeyCode::KEY_P),
+        ];
+        let mut translator = translator(&mappings);
+        let actions = translator.translate_batch(&[
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 110, KEY_PRESS),
+        ]);
+        assert_eq!(
+            actions,
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: true
+            }]
+        );
+        assert!(
+            translator
+                .translate_batch(&[InputEvent::key(node(), 110, KEY_PRESS)])
+                .is_empty()
+        );
+        assert!(
+            translator
+                .translate_batch(&[InputEvent::key(node(), 110, KEY_RELEASE)])
+                .is_empty()
+        );
+        assert_eq!(
+            translator.translate_batch(&[InputEvent::key(node(), 111, KEY_RELEASE)]),
+            vec![Action::Key {
+                key: KeyCode::KEY_P,
+                pressed: false
+            }]
+        );
+    }
+
+    #[test]
+    fn ctrl_alt_combo_survives_the_batch_path() {
+        // Lock-in for CTRL+ALT+A style mappings through translate_batch.
+        let mut translator = translator(&[(
+            5u8,
+            vec![Modifier::LeftCtrl, Modifier::LeftAlt],
+            KeyCode::KEY_A,
+        )]);
+        assert_eq!(
+            translator.translate_batch(&[InputEvent::key(node(), 105, KEY_PRESS)]),
+            vec![
+                Action::Key {
+                    key: KeyCode::KEY_LEFTCTRL,
+                    pressed: true
+                },
+                Action::Key {
+                    key: KeyCode::KEY_LEFTALT,
+                    pressed: true
+                },
+                Action::Key {
+                    key: KeyCode::KEY_A,
+                    pressed: true
+                },
+            ]
+        );
+        assert_eq!(
+            translator.translate_batch(&[InputEvent::key(node(), 105, KEY_RELEASE)]),
+            vec![
+                Action::Key {
+                    key: KeyCode::KEY_A,
+                    pressed: false
+                },
+                Action::Key {
+                    key: KeyCode::KEY_LEFTALT,
+                    pressed: false
+                },
+                Action::Key {
+                    key: KeyCode::KEY_LEFTCTRL,
+                    pressed: false
                 },
             ]
         );
