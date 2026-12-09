@@ -138,7 +138,7 @@ impl InputEventSource for EvdevSource {
             }
             Err(RecvTimeoutError::Timeout) => Ok(Vec::new()),
             Err(RecvTimeoutError::Disconnected) => {
-                Err(AppError::Port("evdev reader stopped".into()))
+                Err(AppError::SourceLost("evdev reader stopped".into()))
             }
         }
     }
