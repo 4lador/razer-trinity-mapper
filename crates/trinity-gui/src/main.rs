@@ -2,20 +2,25 @@ mod icons;
 mod ipc;
 mod keys;
 mod layout;
+mod service;
 mod settings;
 mod theme;
 mod view;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use iced::keyboard::{Key, Modifiers};
 use iced::{Element, Subscription, Task};
 use trinity_app::ipc::{ButtonMappingDto, ProfileDto, Request, Response, Status};
+use trinity_app::ports::ServiceControl;
+use trinity_app::use_cases::service::{ServiceAction, ServiceOutcome};
 use trinity_core::combo::KeyCombination;
 use trinity_core::key::KeyCode;
 use trinity_core::modifier::Modifier;
+use trinity_infra::systemd::SystemdServiceControl;
 
 use crate::ipc::{DAEMON_UNREACHABLE, DaemonClient};
 use crate::layout::KeyboardLayout;
@@ -95,6 +100,8 @@ enum Message {
     ManageAddProfile,
     ConfirmDeleteProfile,
     CancelDeleteProfile,
+    ServiceRequested(ServiceAction),
+    ServiceFinished(Result<ServiceOutcome, String>),
 }
 
 /// Page displayed in the main scene.
@@ -127,6 +134,10 @@ struct App {
     manage_input: String,
     rename_from: Option<String>,
     rename_input: String,
+    /// Session service manager control (wired to systemd over D-Bus).
+    service: Arc<dyn ServiceControl>,
+    /// Help shown when the daemon unit is not installed.
+    service_help: bool,
 }
 
 impl App {
@@ -154,6 +165,8 @@ impl App {
             manage_input: String::new(),
             rename_from: None,
             rename_input: String::new(),
+            service: Arc::new(SystemdServiceControl::new()),
+            service_help: false,
         };
         rust_i18n::set_locale(app.settings.effective_locale().as_str());
         app
@@ -182,6 +195,33 @@ impl App {
             self.send(Request::GetStatus),
             self.send(Request::ListProfiles),
         ])
+    }
+
+    /// Asks the session service manager to start or restart the daemon
+    /// (never spawns a process). Runs the use case off the UI thread.
+    fn request_service(&self, action: ServiceAction) -> Task<Message> {
+        let control = Arc::clone(&self.service);
+        Task::perform(
+            service::request_async(control, action),
+            Message::ServiceFinished,
+        )
+    }
+
+    fn handle_service_result(&mut self, result: Result<ServiceOutcome, String>) -> Task<Message> {
+        match result {
+            Ok(ServiceOutcome::Accepted) => {
+                self.service_help = false;
+                self.refresh_all()
+            }
+            Ok(ServiceOutcome::InstallHelpNeeded) => {
+                self.service_help = true;
+                Task::none()
+            }
+            Err(message) => {
+                self.toast_error(message);
+                Task::none()
+            }
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -391,6 +431,8 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ServiceRequested(action) => self.request_service(action),
+            Message::ServiceFinished(result) => self.handle_service_result(result),
         }
     }
 
@@ -398,6 +440,7 @@ impl App {
         match response {
             Response::Status(status) => {
                 self.connected = Some(true);
+                self.service_help = false;
                 let previous_profile = self.status.as_ref().and_then(|s| s.profile.clone());
                 self.status = Some(status.clone());
                 if !status.calibrating {

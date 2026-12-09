@@ -105,6 +105,34 @@ pub trait DeviceLocator {
     fn locate(&self) -> Result<Vec<NodeId>, AppError>;
 }
 
+/// Control of the daemon service through the session service manager
+/// (systemd user instance). Implementations talk to
+/// `org.freedesktop.systemd1` over D-Bus — they never spawn processes
+/// directly. `Send + Sync` so the GUI can run it on a worker thread.
+pub trait ServiceControl: Send + Sync {
+    /// Whether the daemon unit file is visible to the manager.
+    fn unit_installed(&self) -> Result<bool, AppError>;
+    /// Enqueue a start job for the daemon unit.
+    fn start(&self) -> Result<(), AppError>;
+    /// Enqueue a restart job for the daemon unit (a stopped unit is
+    /// started, per the systemd D-Bus API).
+    fn restart(&self) -> Result<(), AppError>;
+}
+
+impl<C: ServiceControl + ?Sized> ServiceControl for &C {
+    fn unit_installed(&self) -> Result<bool, AppError> {
+        (**self).unit_installed()
+    }
+
+    fn start(&self) -> Result<(), AppError> {
+        (**self).start()
+    }
+
+    fn restart(&self) -> Result<(), AppError> {
+        (**self).restart()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
