@@ -43,6 +43,11 @@ pub struct Status {
     pub current_button: Option<u8>,
     pub captured_count: usize,
     pub total_buttons: usize,
+    /// True while the device was lost and the daemon re-grabs it
+    /// automatically (defaults to false for daemons older than the
+    /// re-grab feature).
+    #[serde(default)]
+    pub recovering: bool,
     pub error: Option<String>,
     /// When the error occurred, pre-formatted as `YYYY-MM-DD HH:MM:SS`.
     pub error_at: Option<String>,
@@ -142,6 +147,7 @@ mod tests {
             current_button: Some(3),
             captured_count: 2,
             total_buttons: 12,
+            recovering: false,
             error: None,
             error_at: None,
         };
@@ -150,6 +156,19 @@ mod tests {
         assert!(json.contains("\"captured_count\":2"));
         let decoded: Response = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, response);
+    }
+
+    #[test]
+    fn recovering_defaults_to_false_for_older_daemons() {
+        // Status payload without the recovering field (daemon built
+        // before the re-grab feature): decode must not fail.
+        let json = r#"{"type":"status","device_present":true,"enabled":true,"calibrated":true,"profile":"default","calibrating":false,"current_button":null,"captured_count":0,"total_buttons":12}"#;
+        let decoded: Response = serde_json::from_str(json).unwrap();
+        let Response::Status(status) = decoded else {
+            panic!("expected status");
+        };
+        assert!(!status.recovering);
+        assert_eq!(status.error, None);
     }
 
     #[test]

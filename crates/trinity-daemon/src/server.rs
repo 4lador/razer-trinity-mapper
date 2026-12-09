@@ -20,6 +20,7 @@ use trinity_infra::{
 };
 
 use trinity_app::ipc::{ProfileDto, Request, Response, Status, decode_request, encode_response};
+use trinity_app::use_cases::recovery::{RecoveryUseCase, RegrabOutcome, regrab_delay};
 
 const IDLE_SLEEP: Duration = Duration::from_millis(50);
 const ERROR_SLEEP: Duration = Duration::from_millis(500);
@@ -27,6 +28,10 @@ const ERROR_SLEEP: Duration = Duration::from_millis(500);
 /// lock (otherwise the engine loop would hold it continuously and starve
 /// IPC responses).
 const YIELD_SLEEP: Duration = Duration::from_millis(1);
+
+/// Status shown while the device is lost and the daemon re-grabs it
+/// automatically (instead of a generic adapter error).
+const DEVICE_LOST_ERROR: &str = "device lost, reconnecting automatically";
 
 /// Server configuration (overridable paths, mostly for tests).
 pub struct ServerConfig {
@@ -74,8 +79,17 @@ impl Default for ServerConfig {
     }
 }
 
+/// Type alias for the caps provider injected in `EngineState.recovery`
+/// (device capabilities are computed by the daemon composition root).
+type CapsProvider = fn(&[NodeId]) -> Result<Caps, AppError>;
+
 struct EngineState {
     engine: Engine<EvdevSource, UinputSink>,
+    recovery: RecoveryUseCase<ByIdLocator, CapsProvider>,
+    /// `Some(attempt)` while the device is lost and the re-grab
+    /// backoff runs; `None` once the device is back (or was never
+    /// lost).
+    regrab: Option<usize>,
     suspended: bool,
     profile_name: Option<String>,
     calibration: Option<Calibration>,
@@ -128,11 +142,17 @@ pub struct Server {
 impl Server {
     pub fn new(config: ServerConfig) -> Self {
         let container = crate::container::Container::new(&config);
+        let recovery = RecoveryUseCase::new(
+            ByIdLocator::new(&config.device_prefix),
+            full_caps as CapsProvider,
+        );
         Self {
             config,
             container,
             state: Arc::new(Mutex::new(EngineState {
                 engine: Engine::new(EvdevSource::new(), UinputSink::new()),
+                recovery,
+                regrab: None,
                 suspended: false,
                 profile_name: None,
                 calibration: None,
@@ -428,6 +448,7 @@ impl Server {
             current_button,
             captured_count,
             total_buttons: 12,
+            recovering: state.regrab.is_some(),
             error: state.error.clone(),
             error_at: state.error_at.clone(),
         })
@@ -445,6 +466,45 @@ fn engine_loop(state: Arc<Mutex<EngineState>>, shutdown: Arc<AtomicBool>) {
         let mut guard = state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // Device lost: the re-grab backoff owns the cadence until the
+        // Trinity comes back. The lock is dropped while sleeping so
+        // the IPC thread is never starved.
+        if let Some(attempt) = guard.regrab {
+            let delay = regrab_delay(attempt);
+            drop(guard);
+            std::thread::sleep(delay);
+            if shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let suspended = guard.suspended;
+            let outcome = {
+                let EngineState {
+                    engine, recovery, ..
+                } = &mut *guard;
+                recovery.attempt_regrab(engine, suspended)
+            };
+            match outcome {
+                Ok(RegrabOutcome::Regrabbed) => {
+                    guard.regrab = None;
+                    clear_error(&mut guard);
+                    eprintln!("trinity-daemon: device back, translation re-armed");
+                }
+                Ok(RegrabOutcome::DeviceAbsent) => {
+                    guard.regrab = Some(attempt.saturating_add(1));
+                }
+                Err(err) => {
+                    guard.regrab = Some(attempt.saturating_add(1));
+                    eprintln!("trinity-daemon: re-grab attempt failed: {err}");
+                }
+            }
+            drop(guard);
+            continue;
+        }
+
         if !guard.engine.is_active() {
             drop(guard);
             std::thread::sleep(IDLE_SLEEP);
@@ -468,6 +528,21 @@ fn engine_loop(state: Arc<Mutex<EngineState>>, shutdown: Arc<AtomicBool>) {
                         "calibration conflict: code {code} on {node} is emitted by both button {first} and button {second}"
                     ),
                 );
+            }
+            Err(AppError::SourceLost(detail)) => {
+                // The device is gone (unplug, suspend): tear the dead
+                // grab down cleanly, surface an explicit "device lost"
+                // status, and start the re-grab backoff (500 ms -> 1 s
+                // -> 2 s -> 5 s capped). Calibration, profile and the
+                // suspended choice are remembered for the re-grab.
+                eprintln!("trinity-daemon: event source lost ({detail}), re-grab backoff started");
+                if let Err(err) = guard.engine.stop() {
+                    eprintln!("trinity-daemon: stopping after device loss: {err}");
+                }
+                set_error(&mut guard, DEVICE_LOST_ERROR);
+                guard.regrab = Some(0);
+                drop(guard);
+                continue;
             }
             Err(err) => {
                 set_error(&mut guard, err.to_string());
@@ -608,6 +683,24 @@ mod tests {
             message.contains("no Trinity node") || message.contains("reading"),
             "message: {message}"
         );
+    }
+
+    #[test]
+    fn status_reports_reconnecting_while_device_is_lost() {
+        let (server, _temp) = server("reconnecting");
+        server.bootstrap().unwrap();
+        {
+            let mut state = server.lock_state();
+            state.regrab = Some(2);
+            set_error(&mut state, DEVICE_LOST_ERROR);
+        }
+        let Response::Status(status) = server.build_status() else {
+            panic!("expected status");
+        };
+        assert!(status.recovering);
+        assert!(!status.enabled);
+        assert_eq!(status.error.as_deref(), Some(DEVICE_LOST_ERROR));
+        assert!(status.error_at.is_some());
     }
 
     #[test]
