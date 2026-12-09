@@ -202,15 +202,6 @@ impl<S: InputEventSource, O: OutputEventSink> Engine<S, O> {
             return Err(AppError::InvalidState("engine is not active".into()));
         }
         let events = self.source.read_events()?;
-        let tracing = trace_enabled();
-        if tracing && !events.is_empty() {
-            let rendered = events
-                .iter()
-                .map(|event| format!("{} {}/{}", event.node.as_str(), event.code, event.value))
-                .collect::<Vec<_>>()
-                .join(" | ");
-            eprintln!("trinity-trace: batch [{rendered}]");
-        }
         let mut actions = Vec::with_capacity(events.len());
         if let Some(session) = self.calibrating.as_mut() {
             let captured = session.feed_batch(&events)?;
@@ -225,37 +216,10 @@ impl<S: InputEventSource, O: OutputEventSink> Engine<S, O> {
             actions.extend(translator.translate_batch(&events));
         }
         if !actions.is_empty() {
-            if tracing {
-                let rendered = actions
-                    .iter()
-                    .map(|action| match action {
-                        Action::Forward {
-                            event_type,
-                            code,
-                            value,
-                        } => format!("fwd {event_type}/{code}/{value}"),
-                        Action::Key { key, pressed } => {
-                            format!(
-                                "key {:?} {}",
-                                key.label(),
-                                if *pressed { "down" } else { "up" }
-                            )
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                eprintln!("trinity-trace: actions [{rendered}]");
-            }
             self.sink.emit(&actions)?;
         }
         Ok(events.len())
     }
-}
-
-/// Trace switch: batches and actions go to stderr when TRINITY_TRACE=1.
-fn trace_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("TRINITY_TRACE").as_deref() == Ok("1"))
 }
 
 fn forwarded(event: &InputEvent) -> Action {
