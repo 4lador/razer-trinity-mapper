@@ -105,6 +105,12 @@ pub trait DeviceLocator {
     fn locate(&self) -> Result<Vec<NodeId>, AppError>;
 }
 
+impl<L: DeviceLocator + ?Sized> DeviceLocator for &L {
+    fn locate(&self) -> Result<Vec<NodeId>, AppError> {
+        (**self).locate()
+    }
+}
+
 /// Control of the daemon service through the session service manager
 /// (systemd user instance). Implementations talk to
 /// `org.freedesktop.systemd1` over D-Bus — they never spawn processes

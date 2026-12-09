@@ -317,33 +317,31 @@ fn title_bar(app: &App) -> Element<'_, Message> {
 
     let mut pills = row![].spacing(8).align_y(Alignment::Center);
     if let Some(status) = app.status.as_ref() {
-        pills = pills
-            .push(pill(
-                "●",
-                if status.device_present {
-                    theme::ACCENT
-                } else {
-                    theme::DANGER
-                },
-                if status.device_present {
-                    t!("titlebar.device_present").to_string()
-                } else {
-                    t!("titlebar.device_absent").to_string()
-                },
-            ))
-            .push(pill(
-                "●",
-                if status.calibrated {
-                    theme::ACCENT
-                } else {
-                    theme::WARNING
-                },
-                if status.calibrated {
-                    t!("titlebar.calibrated").to_string()
-                } else {
-                    t!("titlebar.calibration_needed").to_string()
-                },
-            ));
+        // While recovering, the pill replaces "Trinity missing": the
+        // daemon is re-grabbing automatically, nothing to do.
+        let (device_dot, device_label) = if status.recovering {
+            (
+                theme::WARNING,
+                t!("titlebar.device_reconnecting").to_string(),
+            )
+        } else if status.device_present {
+            (theme::ACCENT, t!("titlebar.device_present").to_string())
+        } else {
+            (theme::DANGER, t!("titlebar.device_absent").to_string())
+        };
+        pills = pills.push(pill("●", device_dot, device_label)).push(pill(
+            "●",
+            if status.calibrated {
+                theme::ACCENT
+            } else {
+                theme::WARNING
+            },
+            if status.calibrated {
+                t!("titlebar.calibrated").to_string()
+            } else {
+                t!("titlebar.calibration_needed").to_string()
+            },
+        ));
     }
 
     // Drag zone: title + pills + space up to the controls. Interactive
@@ -952,10 +950,14 @@ fn settings_page(app: &App) -> Element<'_, Message> {
         Some(true) => t!("settings.connected").to_string(),
         _ => t!("settings.disconnected").to_string(),
     };
-    let device_state = match status.map(|status| status.device_present) {
-        Some(true) => t!("settings.present").to_string(),
-        Some(false) => t!("settings.absent").to_string(),
-        None => "—".to_owned(),
+    let device_state = if status.is_some_and(|status| status.recovering) {
+        t!("settings.reconnecting").to_string()
+    } else {
+        match status.map(|status| status.device_present) {
+            Some(true) => t!("settings.present").to_string(),
+            Some(false) => t!("settings.absent").to_string(),
+            None => "—".to_owned(),
+        }
     };
     let calibration_state = match status.map(|status| status.calibrated) {
         Some(true) => t!("settings.calibrated").to_string(),

@@ -10,6 +10,10 @@ pub enum AppError {
     Port(String),
     NotFound(String),
     InvalidState(String),
+    /// The event source device disappeared (unplug, suspend): the
+    /// reader behind the source is gone and only a re-grab can
+    /// restore it.
+    SourceLost(String),
 }
 
 impl fmt::Display for AppError {
@@ -19,6 +23,7 @@ impl fmt::Display for AppError {
             Self::Port(message) => write!(f, "adapter error: {message}"),
             Self::NotFound(what) => write!(f, "not found: {what}"),
             Self::InvalidState(message) => write!(f, "invalid state: {message}"),
+            Self::SourceLost(detail) => write!(f, "event source lost: {detail}"),
         }
     }
 }

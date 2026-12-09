@@ -13,12 +13,15 @@ use crate::ports::{
     ProfileRepository,
 };
 
-/// Scriptable source: yields pushed batches, then empty.
+/// Scriptable source: yields pushed batches, then empty. `disconnect`
+/// simulates the device vanishing: reads fail with `SourceLost` until
+/// `reconnect` (a fresh grab succeeds again).
 #[derive(Debug, Clone, Default)]
 pub struct FakeSource {
     batches: VecDeque<Vec<InputEvent>>,
     grabbed: Vec<NodeId>,
     release_count: usize,
+    dead: bool,
 }
 
 impl FakeSource {
@@ -30,6 +33,17 @@ impl FakeSource {
         self.batches.push_back(events);
     }
 
+    /// Simulates the device disappearing (unplug, suspend): reads
+    /// report a lost source.
+    pub fn disconnect(&mut self) {
+        self.dead = true;
+    }
+
+    /// Simulates the device coming back: grabbing succeeds again.
+    pub fn reconnect(&mut self) {
+        self.dead = false;
+    }
+
     pub fn release_count(&self) -> usize {
         self.release_count
     }
@@ -37,6 +51,9 @@ impl FakeSource {
 
 impl InputEventSource for FakeSource {
     fn grab(&mut self, nodes: &[NodeId]) -> Result<(), AppError> {
+        if self.dead {
+            return Err(AppError::Port("cannot grab: device absent".into()));
+        }
         self.grabbed = nodes.to_vec();
         Ok(())
     }
@@ -48,6 +65,9 @@ impl InputEventSource for FakeSource {
     }
 
     fn read_events(&mut self) -> Result<Vec<InputEvent>, AppError> {
+        if self.dead {
+            return Err(AppError::SourceLost("evdev reader stopped".into()));
+        }
         Ok(self.batches.pop_front().unwrap_or_default())
     }
 
