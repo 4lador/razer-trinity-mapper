@@ -69,6 +69,10 @@ curl -fsSL https://raw.githubusercontent.com/4lador/razer-trinity-mapper/main/in
   | bash -s -- --with-udev --with-service
 ```
 
+Both steps apply directly: the udev rule grants the active session
+access via `uaccess`, and the service is enabled right away (running
+now and at login).
+
 ### Other install methods
 
 <details>
@@ -124,11 +128,14 @@ the same crate). Requires `libxkbcommon` development headers and
 ```bash
 git clone https://github.com/4lador/razer-trinity-mapper
 cd razer-trinity-mapper
-cargo build --release
-install -Dm755 target/release/trinity-daemon ~/.local/bin/trinity-daemon
-install -Dm755 target/release/trinity-gui ~/.local/bin/trinity-gui
-install -Dm755 target/release/trinity-ctl ~/.local/bin/trinity-ctl
+just install-user
 ```
+
+This resolves the effective cargo target directory before copying
+(a `build.target-dir` override redirects builds away from
+`target/`, which would silently install stale binaries). Without
+`just`, use `cargo metadata --format-version 1 --no-deps |
+jq -r .target_directory` to find it.
 
 </details>
 
@@ -159,45 +166,41 @@ sudo modprobe uinput
 echo uinput | sudo tee /etc/modules-load.d/uinput.conf   # at boot
 ```
 
-2. Grant access to input devices and `/dev/uinput`:
-
-```bash
-sudo groupadd -r uinput 2>/dev/null || true
-sudo usermod -aG input,uinput "$USER"
-```
-
-If you used `--with-udev`, the udev rule is already installed.
-Otherwise:
+2. Device access comes from the udev rule — no group membership: the
+   Naga Trinity (1532:0067) is tagged `uaccess`, so logind grants the
+   active session access and revokes it on logout. `/dev/uinput` stays
+   covered by the `uinput` group fallback (recent systemd versions
+   already tag it with `uaccess`). If you used `--with-udev`, the rule
+   is already installed; otherwise:
 
 ```bash
 sudo cp packaging/60-trinity-mapper.rules /etc/udev/rules.d/
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-3. Log out and back in (group changes require a new session).
+3. Log out and back in (udev/logind changes require a new session).
 
-4. Start the engine and GUI:
+4. Start the daemon as a systemd user service (see
+   [Daemon service](#daemon-service)) and launch the GUI:
 
 ```bash
-trinity-daemon &
 trinity-gui &
 ```
 
-Or enable the systemd user service (if installed with `--with-service`):
-
-```bash
-systemctl --user enable --now trinity-mapper.service
-```
+Without the service, run `trinity-daemon` by hand instead.
 
 ### Troubleshooting
 
 <details>
 <summary>Mouse completely stops responding after enabling remapping</summary>
 
-The daemon holds an exclusive grab. Kill it and the mouse returns to native mode:
+The daemon holds an exclusive grab. Stop it and the mouse returns to
+native mode:
 
 ```bash
-pkill trinity-daemon
+just service-stop                             # service installed (clone)
+systemctl --user stop trinity-mapper.service  # service installed
+pkill -x trinity-daemon                       # daemon run by hand
 ```
 
 </details>
@@ -209,10 +212,13 @@ The `uinput` module is not loaded or you lack permissions:
 
 ```bash
 lsmod | grep uinput           # check module
-sudo modprobe uinput           # load it
-groups | grep -w input        # check group
-groups | grep -w uinput       # check group
+sudo modprobe uinput          # load it
 ```
+
+Also make sure the udev rule is installed (see
+[requirements](#requirements)) and that you logged out and back in
+after installing it. When the daemon runs under systemd, its logs are
+in the journal (see [Daemon service](#daemon-service)).
 
 </details>
 
@@ -227,7 +233,8 @@ recalibration from Settings → Diagnostics.
 
 ## Usage
 
-1. Start the engine: `trinity-daemon` (or the systemd unit above).
+1. Start the engine as a user service (see
+   [Daemon service](#daemon-service)) or by hand: `trinity-daemon`.
 2. Start the GUI: `trinity-gui`.
 3. **First run**: launch the guided calibration and press the side buttons
    1 → 12 once.
@@ -240,6 +247,49 @@ recalibration from Settings → Diagnostics.
 
 Profiles live in `~/.config/razer-trinity-mapper/` (one TOML file per
 profile + `calibration.toml`).
+
+## Daemon service
+
+The daemon is meant to run as a **systemd user service**: started at
+login, relaunched on crash (`Restart=on-failure`), stopped by the
+manager.
+
+### Enable it
+
+```bash
+./install.sh --with-service   # installs and enables in one step
+# or, from a clone:
+just service-install
+```
+
+Both run `daemon-reload` + `enable --now`: the service starts
+immediately and at every login. If a daemon was started by hand, stop
+it first — the device grab is exclusive, two instances conflict.
+
+### Control it
+
+```bash
+just service-status   # systemctl --user status trinity-mapper.service
+just service-start
+just service-stop     # systemd StopUnit — the safe way down
+just deploy           # rebuild, install binaries, restart if active
+```
+
+The GUI can drive the service too: a **Start the daemon** button
+appears on the "daemon unreachable" card, and **Settings →
+Diagnostics** has a restart button. Both go through D-Bus
+(`org.freedesktop.systemd1`) — never a spawned process. When the unit
+is not installed, the exact install commands are shown instead. There
+is deliberately **no stop button in the GUI**: `Restart=on-failure`
+does not relaunch a clean exit, so a stop belongs to the service
+manager (`just service-stop`), never to the daemon's shutdown request.
+
+### Logs
+
+```bash
+journalctl --user -u trinity-mapper.service -f      # follow
+journalctl --user -u trinity-mapper.service -n 100  # last 100 lines
+```
 
 ## Uninstall
 

@@ -5,7 +5,7 @@
 #   ./install.sh                          # user install (~/.local/bin)
 #   ./install.sh --system                 # system install (/usr/local/bin, sudo)
 #   ./install.sh --with-udev              # also install the udev rule
-#   ./install.sh --with-service           # also install the systemd user service
+#   ./install.sh --with-service           # also install and enable the systemd user service
 #   ./install.sh --uninstall              # remove binaries
 #   ./install.sh --uninstall --all        # remove binaries + udev + systemd + config
 set -euo pipefail
@@ -49,7 +49,11 @@ done
 uninstall() {
     echo "Uninstalling razer-trinity-mapper..."
 
-    # Stop daemon if running
+    # Stop the daemon: through systemd when the service owns it, by
+    # pid otherwise (never a command-line pattern match).
+    if [ -f "$SERVICE_FILE" ]; then
+        systemctl --user stop trinity-mapper.service 2>/dev/null || true
+    fi
     if pgrep -x trinity-daemon >/dev/null 2>&1; then
         echo "  stopping daemon..."
         pkill -x trinity-daemon || true
@@ -204,18 +208,37 @@ if [ "$WITH_SERVICE" = 1 ]; then
     sed "s|%h/.local/bin|$PREFIX|" "$TMPDIR/trinity-mapper.service" \
         > "$HOME/.config/systemd/user/trinity-mapper.service"
     systemctl --user daemon-reload
-    echo "Enable with: systemctl --user enable --now trinity-mapper.service"
+    if pgrep -x trinity-daemon >/dev/null 2>&1; then
+        echo "note: a trinity-daemon process is already running outside systemd."
+        echo "      stop it (kill <pid>) so the service can take over the device:"
+        echo "      the daemon grabs the mouse exclusively, two instances conflict."
+    fi
+    if systemctl --user enable --now trinity-mapper.service; then
+        echo "Service enabled: it is running now and starts at login."
+    else
+        echo "warning: could not enable the service, do it later with:"
+        echo "  systemctl --user enable --now trinity-mapper.service"
+    fi
 fi
 
 echo ""
 echo "Done. Next steps:"
 echo "  1. sudo modprobe uinput"
 echo "     echo uinput | sudo tee /etc/modules-load.d/uinput.conf  # at boot"
-echo "  2. sudo groupadd -r uinput 2>/dev/null || true"
-echo "     sudo usermod -aG input,uinput \$USER"
-echo "  3. Log out and back in"
-echo "  4. Start the daemon: trinity-daemon"
-echo "  5. Start the GUI: trinity-gui"
+if [ "$WITH_UDEV" = 1 ]; then
+    echo "  2. Log out and back in: uaccess grants the active session access"
+    echo "     to the mouse (no group membership needed)"
+else
+    echo "  2. Install the udev rule for device access (no group needed):"
+    echo "     ./install.sh --with-udev"
+    echo "     then log out and back in"
+fi
+if [ "$WITH_SERVICE" = 1 ]; then
+    echo "  3. Start the GUI: trinity-gui (the daemon is managed by the service)"
+else
+    echo "  3. Start the daemon: trinity-daemon"
+    echo "  4. Start the GUI: trinity-gui"
+fi
 echo ""
 echo "To uninstall: ./install.sh --uninstall"
 echo "See README for full instructions."

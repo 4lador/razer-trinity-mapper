@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 trinity-core = { path = "../trinity-core" }
 trinity-app = { path = "../trinity-app" }
+trinity-infra = { path = "../trinity-infra" }
 iced = { version = "0.14", features = ["tokio", "svg"] }
 xkbcommon = "0.9"
 rust-i18n = "4"
