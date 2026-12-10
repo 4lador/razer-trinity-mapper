@@ -20,7 +20,7 @@ pub use ipc::{
 };
 pub use ports::{
     CalibrationRepository, Caps, DeviceLocator, InputEventSource, OutputEventSink,
-    ProfileRepository,
+    ProfileRepository, ServiceControl,
 };
 pub use session::{CalibrationService, CalibrationSession, ProfileService};
 pub use translator::Translator;

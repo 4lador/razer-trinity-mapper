@@ -55,11 +55,12 @@ fn open_node(node: &NodeId) -> Result<evdev::Device, AppError> {
 
 /// evdev source: exclusive grab of the nodes, read via a poll thread.
 ///
-/// A single `poll(2)` thread watches every grabbed fd and pushes converted
-/// events into a channel; `release` wakes the thread through the shutdown
-/// flag and releases the grabs by dropping the devices.
+/// A single `poll(2)` thread watches every grabbed fd and pushes whole
+/// kernel reports (events grouped by `SYN_REPORT`) into a channel;
+/// `release` wakes the thread through the shutdown flag and releases
+/// the grabs by dropping the devices.
 pub struct EvdevSource {
-    receiver: Option<Receiver<InputEvent>>,
+    receiver: Option<Receiver<Vec<InputEvent>>>,
     shutdown: Option<Arc<AtomicBool>>,
     join: Option<JoinHandle<()>>,
     nodes: Vec<NodeId>,
@@ -96,7 +97,7 @@ impl InputEventSource for EvdevSource {
             devices.push((node.clone(), device));
         }
 
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (sender, receiver) = std::sync::mpsc::channel::<Vec<InputEvent>>();
         let shutdown = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&shutdown);
         let join = std::thread::Builder::new()
@@ -128,16 +129,16 @@ impl InputEventSource for EvdevSource {
             return Err(AppError::InvalidState("source not grabbed".into()));
         };
         match receiver.recv_timeout(Duration::from_millis(READ_TIMEOUT_MS)) {
-            Ok(first) => {
-                let mut events = vec![first];
-                while let Ok(event) = receiver.try_recv() {
-                    events.push(event);
+            Ok(first_report) => {
+                let mut events = first_report;
+                while let Ok(report) = receiver.try_recv() {
+                    events.extend(report);
                 }
                 Ok(events)
             }
             Err(RecvTimeoutError::Timeout) => Ok(Vec::new()),
             Err(RecvTimeoutError::Disconnected) => {
-                Err(AppError::Port("evdev reader stopped".into()))
+                Err(AppError::SourceLost("evdev reader stopped".into()))
             }
         }
     }
@@ -153,38 +154,60 @@ impl Drop for EvdevSource {
     }
 }
 
+/// Whether `revents` mark the reader dead: `POLLERR` or `POLLHUP`
+/// mean the kernel dropped the device (USB removal), with or without a
+/// readable `POLLIN` — reading stays signaled by `POLLIN` alone.
+fn reader_dead(revents: PollFlags) -> bool {
+    revents.intersects(PollFlags::POLLERR | PollFlags::POLLHUP)
+}
+
 fn reader_loop(
     mut devices: Vec<(NodeId, evdev::Device)>,
-    sender: std::sync::mpsc::Sender<InputEvent>,
+    sender: std::sync::mpsc::Sender<Vec<InputEvent>>,
     shutdown: Arc<AtomicBool>,
 ) {
-    while !shutdown.load(Ordering::Relaxed) {
+    'reader: while !shutdown.load(Ordering::Relaxed) {
         let ready = {
             let mut fds: Vec<PollFd> = devices
                 .iter()
                 .map(|(_, device)| PollFd::new(device.as_fd(), PollFlags::POLLIN))
                 .collect();
             match poll(&mut fds, POLL_TIMEOUT_MS) {
-                Ok(_) => (0..devices.len())
-                    .filter(|&index| {
-                        fds[index]
-                            .revents()
-                            .is_some_and(|revents| revents.contains(PollFlags::POLLIN))
-                    })
-                    .collect::<Vec<usize>>(),
+                Ok(_) => {
+                    // The poll interest is POLLIN only, so revents is
+                    // the sole place the kernel reports a dead fd;
+                    // exit so the channel closes and the app sees the
+                    // source as lost.
+                    if fds.iter().any(|fd| fd.revents().is_some_and(reader_dead)) {
+                        break 'reader;
+                    }
+                    (0..devices.len())
+                        .filter(|&index| {
+                            fds[index]
+                                .revents()
+                                .is_some_and(|revents| revents.contains(PollFlags::POLLIN))
+                        })
+                        .collect::<Vec<usize>>()
+                }
                 Err(_) => break,
             }
         };
         for index in ready {
             let (node, device) = &mut devices[index];
+            // A failed read (ENODEV after removal) is reader death
+            // too: exit instead of silently skipping the device.
             let Ok(events) = device.fetch_events() else {
-                continue;
+                break 'reader;
             };
-            for event in events {
-                if let Some(converted) = convert(node, &event) {
-                    if sender.send(converted).is_err() {
-                        return;
-                    }
+            let reports = group_reports(
+                node,
+                events
+                    .into_iter()
+                    .map(|event| (event.event_type().0, event.code(), event.value())),
+            );
+            for report in reports {
+                if sender.send(report).is_err() {
+                    return;
                 }
             }
         }
@@ -194,23 +217,46 @@ fn reader_loop(
     }
 }
 
-/// evdev to domain conversion; SYN and MSC are implicit on injection.
-fn convert(node: &NodeId, event: &evdev::InputEvent) -> Option<InputEvent> {
-    let event_type = event.event_type().0;
-    if event_type == EV_SYN || event_type == EV_MSC {
-        return None;
+/// Splits a fetched event list into whole kernel reports: every group
+/// ends with `SYN_REPORT`. SYN and MSC are implicit on injection, so
+/// they are dropped here.
+///
+/// The report is the atomic unit the kernel delivers (the button-11
+/// chord of the Trinity arrives as one report), which the translator
+/// relies on to swallow firmware companion codes.
+fn group_reports(
+    node: &NodeId,
+    events: impl IntoIterator<Item = (u16, u16, i32)>,
+) -> Vec<Vec<InputEvent>> {
+    let mut reports: Vec<Vec<InputEvent>> = Vec::new();
+    let mut current: Vec<InputEvent> = Vec::new();
+    for (event_type, code, value) in events {
+        match event_type {
+            EV_SYN => {
+                if !current.is_empty() {
+                    reports.push(std::mem::take(&mut current));
+                }
+            }
+            EV_MSC => {}
+            _ => current.push(InputEvent {
+                node: node.clone(),
+                event_type,
+                code,
+                value,
+            }),
+        }
     }
-    Some(InputEvent {
-        node: node.clone(),
-        event_type,
-        code: event.code(),
-        value: event.value(),
-    })
+    // Defensive: a truncated read without its trailing SYN stays usable.
+    if !current.is_empty() {
+        reports.push(current);
+    }
+    reports
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trinity_app::event::EV_KEY;
 
     #[test]
     fn resolve_node_uses_by_id_dir() {
@@ -219,6 +265,58 @@ mod tests {
             resolve_node(&node),
             Path::new("/dev/input/by-id/usb-Razer-event-kbd")
         );
+    }
+
+    #[test]
+    fn groups_events_by_syn_report() {
+        // Shape of the real button-11 chord: shift+grave pressed and
+        // released in one report each, then an isolated key press.
+        let node = NodeId::new("usb-Razer-event-kbd").unwrap();
+        let reports = group_reports(
+            &node,
+            [
+                (EV_KEY, 42, 1),
+                (EV_KEY, 41, 1),
+                (EV_SYN, 0, 0),
+                (EV_MSC, 4, 786_485),
+                (EV_KEY, 42, 0),
+                (EV_KEY, 41, 0),
+                (EV_SYN, 0, 0),
+                (EV_KEY, 13, 1),
+            ],
+        );
+        assert_eq!(
+            reports,
+            vec![
+                vec![
+                    InputEvent::key(node.clone(), 42, 1),
+                    InputEvent::key(node.clone(), 41, 1),
+                ],
+                vec![
+                    InputEvent::key(node.clone(), 42, 0),
+                    InputEvent::key(node.clone(), 41, 0),
+                ],
+                vec![InputEvent::key(node.clone(), 13, 1)],
+            ]
+        );
+    }
+
+    #[test]
+    fn pollin_alone_keeps_the_reader_alive() {
+        assert!(!reader_dead(PollFlags::POLLIN));
+        assert!(!reader_dead(PollFlags::empty()));
+    }
+
+    #[test]
+    fn hangup_kills_the_reader_even_with_pollin() {
+        assert!(reader_dead(PollFlags::POLLHUP));
+        assert!(reader_dead(PollFlags::POLLIN | PollFlags::POLLHUP));
+    }
+
+    #[test]
+    fn error_kills_the_reader_even_with_pollin() {
+        assert!(reader_dead(PollFlags::POLLERR));
+        assert!(reader_dead(PollFlags::POLLIN | PollFlags::POLLERR));
     }
 
     #[test]

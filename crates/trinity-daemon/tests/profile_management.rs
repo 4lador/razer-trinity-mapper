@@ -5,7 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use trinity_app::ipc::{ProfileDto, Request, Response};
+use trinity_app::ports::ProfileRepository;
 use trinity_daemon::server::{Server, ServerConfig};
+use trinity_infra::toml_store::TomlProfileRepository;
 
 fn temp_config(tag: &str) -> (ServerConfig, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
@@ -80,6 +82,51 @@ fn save_and_load_profile_roundtrip() {
         panic!("expected profile")
     };
     assert_eq!(profile, dto);
+    cleanup(&dir);
+}
+
+#[test]
+fn save_and_load_profile_with_modifiers_roundtrip() {
+    // Lock-in for ALT+CTRL+A style mappings across the IPC + TOML path.
+    let (server, dir) = server("combo_mods");
+    let dto = ProfileDto {
+        name: "combos".to_owned(),
+        buttons: vec![trinity_app::ipc::ButtonMappingDto {
+            button: 5,
+            key: "KEY_A".to_owned(),
+            modifiers: vec!["KEY_LEFTCTRL".to_owned(), "KEY_LEFTALT".to_owned()],
+        }],
+    };
+    assert_eq!(
+        server.handle_request(Request::SaveProfile {
+            profile: dto.clone()
+        }),
+        Response::Ok
+    );
+
+    let resp = server.handle_request(Request::GetProfile {
+        name: "combos".into(),
+    });
+    let Response::Profile { profile } = resp else {
+        panic!("expected profile")
+    };
+    assert_eq!(profile, dto);
+
+    // The domain rebuilds the injection sequence in canonical order.
+    let domain = TomlProfileRepository::new(dir.join("profiles"))
+        .load("combos")
+        .unwrap();
+    let combination = domain
+        .mapping(trinity_core::Button::new(5).unwrap())
+        .unwrap();
+    assert_eq!(
+        combination.press_sequence(),
+        vec![
+            trinity_core::key::KeyCode::KEY_LEFTCTRL,
+            trinity_core::key::KeyCode::KEY_LEFTALT,
+            trinity_core::key::KeyCode::KEY_A,
+        ]
+    );
     cleanup(&dir);
 }
 
@@ -342,6 +389,7 @@ fn every_response_variant_roundtrips_through_json() {
         current_button: Some(3),
         captured_count: 2,
         total_buttons: 12,
+        recovering: false,
         error: None,
         error_at: None,
     };

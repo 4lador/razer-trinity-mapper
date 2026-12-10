@@ -6,6 +6,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use trinity_app::ipc::{ProfileDto, Status};
+use trinity_app::use_cases::service::{SERVICE_INSTALL_COMMANDS, ServiceAction};
 
 use rust_i18n::t;
 
@@ -316,33 +317,31 @@ fn title_bar(app: &App) -> Element<'_, Message> {
 
     let mut pills = row![].spacing(8).align_y(Alignment::Center);
     if let Some(status) = app.status.as_ref() {
-        pills = pills
-            .push(pill(
-                "●",
-                if status.device_present {
-                    theme::ACCENT
-                } else {
-                    theme::DANGER
-                },
-                if status.device_present {
-                    t!("titlebar.device_present").to_string()
-                } else {
-                    t!("titlebar.device_absent").to_string()
-                },
-            ))
-            .push(pill(
-                "●",
-                if status.calibrated {
-                    theme::ACCENT
-                } else {
-                    theme::WARNING
-                },
-                if status.calibrated {
-                    t!("titlebar.calibrated").to_string()
-                } else {
-                    t!("titlebar.calibration_needed").to_string()
-                },
-            ));
+        // While recovering, the pill replaces "Trinity missing": the
+        // daemon is re-grabbing automatically, nothing to do.
+        let (device_dot, device_label) = if status.recovering {
+            (
+                theme::WARNING,
+                t!("titlebar.device_reconnecting").to_string(),
+            )
+        } else if status.device_present {
+            (theme::ACCENT, t!("titlebar.device_present").to_string())
+        } else {
+            (theme::DANGER, t!("titlebar.device_absent").to_string())
+        };
+        pills = pills.push(pill("●", device_dot, device_label)).push(pill(
+            "●",
+            if status.calibrated {
+                theme::ACCENT
+            } else {
+                theme::WARNING
+            },
+            if status.calibrated {
+                t!("titlebar.calibrated").to_string()
+            } else {
+                t!("titlebar.calibration_needed").to_string()
+            },
+        ));
     }
 
     // Drag zone: title + pills + space up to the controls. Interactive
@@ -495,31 +494,68 @@ fn keycap(label: String) -> Element<'static, Message> {
 }
 
 fn disconnected(app: &App) -> Element<'_, Message> {
-    centered_card(
-        column![
-            text(t!("status.daemon_unreachable").to_string())
-                .size(20)
-                .font(semibold())
-                .color(theme::TEXT),
-            text(t!("status.socket", path = app.socket.display().to_string()).to_string())
-                .size(12)
-                .color(theme::TEXT_DIM),
-            text(t!("status.daemon_hint").to_string())
-                .size(14)
-                .color(theme::TEXT_DIM),
+    let mut body = column![
+        text(t!("status.daemon_unreachable").to_string())
+            .size(20)
+            .font(semibold())
+            .color(theme::TEXT),
+        text(t!("status.socket", path = app.socket.display().to_string()).to_string())
+            .size(12)
+            .color(theme::TEXT_DIM),
+        text(t!("status.daemon_hint").to_string())
+            .size(14)
+            .color(theme::TEXT_DIM),
+        row![
             button(
-                text(t!("status.retry").to_string())
+                text(t!("status.start_daemon").to_string())
                     .size(14)
                     .font(semibold())
                     .color(Color::BLACK),
             )
-            .on_press(Message::Refresh)
+            .on_press(Message::ServiceRequested(ServiceAction::Start))
             .style(theme::primary)
             .padding(Padding::new(10.0).horizontal(22.0)),
+            button(
+                text(t!("status.retry").to_string())
+                    .size(14)
+                    .color(theme::TEXT),
+            )
+            .on_press(Message::Refresh)
+            .style(theme::secondary)
+            .padding(Padding::new(10.0).horizontal(22.0)),
         ]
-        .spacing(12)
-        .align_x(Alignment::Center),
-    )
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(12)
+    .align_x(Alignment::Center);
+
+    if app.service_help {
+        body = body.push(service_help_block());
+    }
+
+    centered_card(body)
+}
+
+/// Manual install steps shown when the daemon unit is not installed.
+fn service_help_block() -> Element<'static, Message> {
+    let mut block = column![
+        text(t!("status.service_missing_help").to_string())
+            .size(13)
+            .color(theme::WARNING),
+    ]
+    .spacing(4);
+
+    for command in SERVICE_INSTALL_COMMANDS {
+        block = block.push(
+            text(*command)
+                .size(12)
+                .font(iced::Font::MONOSPACE)
+                .color(theme::TEXT),
+        );
+    }
+
+    block.into()
 }
 
 fn calibration<'a>(app: &'a App, status: &'a Status) -> Element<'a, Message> {
@@ -914,10 +950,14 @@ fn settings_page(app: &App) -> Element<'_, Message> {
         Some(true) => t!("settings.connected").to_string(),
         _ => t!("settings.disconnected").to_string(),
     };
-    let device_state = match status.map(|status| status.device_present) {
-        Some(true) => t!("settings.present").to_string(),
-        Some(false) => t!("settings.absent").to_string(),
-        None => "—".to_owned(),
+    let device_state = if status.is_some_and(|status| status.recovering) {
+        t!("settings.reconnecting").to_string()
+    } else {
+        match status.map(|status| status.device_present) {
+            Some(true) => t!("settings.present").to_string(),
+            Some(false) => t!("settings.absent").to_string(),
+            None => "—".to_owned(),
+        }
     };
     let calibration_state = match status.map(|status| status.calibrated) {
         Some(true) => t!("settings.calibrated").to_string(),
@@ -937,7 +977,7 @@ fn settings_page(app: &App) -> Element<'_, Message> {
         None => (t!("settings.no_error").to_string(), false),
     };
 
-    let diagnostics = column![
+    let mut diagnostics = column![
         diag_row(
             t!("settings.socket").to_string(),
             app.socket.display().to_string(),
@@ -952,16 +992,31 @@ fn settings_page(app: &App) -> Element<'_, Message> {
         ),
         diag_row(t!("settings.active_profile").to_string(), profile, false),
         diag_row(t!("settings.last_error").to_string(), error, has_error),
-        button(
-            text(t!("settings.recalibrate").to_string())
-                .size(12)
-                .color(theme::TEXT),
-        )
-        .on_press(Message::StartCalibration)
-        .style(theme::secondary)
-        .padding(Padding::new(8.0).horizontal(14.0)),
+        row![
+            button(
+                text(t!("settings.recalibrate").to_string())
+                    .size(12)
+                    .color(theme::TEXT),
+            )
+            .on_press(Message::StartCalibration)
+            .style(theme::secondary)
+            .padding(Padding::new(8.0).horizontal(14.0)),
+            button(
+                text(t!("settings.restart_daemon").to_string())
+                    .size(12)
+                    .color(theme::TEXT),
+            )
+            .on_press(Message::ServiceRequested(ServiceAction::Restart))
+            .style(theme::secondary)
+            .padding(Padding::new(8.0).horizontal(14.0)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
     ]
     .spacing(8);
+    if app.service_help {
+        diagnostics = diagnostics.push(service_help_block());
+    }
     page = page.push(settings_card(
         t!("settings.diagnostics").to_string(),
         diagnostics,

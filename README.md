@@ -49,15 +49,18 @@ remapping is transparent to Wayland, X11 and games.
 
 ## Installation
 
-### Quick install (recommended)
+### Universal installer (any distro)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/4lador/razer-trinity-mapper/main/install.sh | bash
 ```
 
-Downloads prebuilt binaries and installs to `~/.local/bin` (add `--system`
-to install to `/usr/local/bin` instead). Then follow the
-[requirements](#requirements) steps below.
+Downloads prebuilt binaries from GitHub Releases over HTTPS and installs
+to `~/.local/bin` (add `--system` to install to `/usr/local/bin` instead).
+The archive checksum is verified when the release publishes one; releases
+are not GPG-signed. Prefer a package manager install below for tracked
+upgrades and clean removal. Then follow the [requirements](#requirements)
+steps.
 
 ### With udev rule + systemd service
 
@@ -66,7 +69,45 @@ curl -fsSL https://raw.githubusercontent.com/4lador/razer-trinity-mapper/main/in
   | bash -s -- --with-udev --with-service
 ```
 
+Both steps apply directly: the udev rule grants the active session
+access via `uaccess`, and the service is enabled right away (running
+now and at login).
+
 ### Other install methods
+
+<details>
+<summary>Fedora / openSUSE (OBS repository — from v0.3.0)</summary>
+
+Fedora (adjust the version in the URL):
+
+```bash
+sudo dnf config-manager addrepo --from-repofile=\
+https://download.opensuse.org/repositories/home:/4lador:/razer-trinity-mapper/Fedora_44/home:4lador:razer-trinity-mapper.repo
+sudo dnf install razer-trinity-mapper
+```
+
+openSUSE Tumbleweed:
+
+```bash
+sudo zypper ar -f https://download.opensuse.org/repositories/home:/4lador:/razer-trinity-mapper/openSUSE_Tumbleweed/home:4lador:razer-trinity-mapper.repo
+sudo zypper refresh && sudo zypper install razer-trinity-mapper
+```
+
+The udev rule and systemd user service are installed by the package.
+
+</details>
+
+<details>
+<summary>Debian / Ubuntu (.deb)</summary>
+
+Grab the `.deb` from the [releases page](https://github.com/4lador/razer-trinity-mapper/releases)
+(built on Ubuntu 22.04, works on Debian 12+ and Ubuntu 22.04+), then:
+
+```bash
+sudo apt install ./razer-trinity-mapper_*_amd64.deb
+```
+
+</details>
 
 <details>
 <summary>cargo install (Rust users)</summary>
@@ -87,11 +128,14 @@ the same crate). Requires `libxkbcommon` development headers and
 ```bash
 git clone https://github.com/4lador/razer-trinity-mapper
 cd razer-trinity-mapper
-cargo build --release
-install -Dm755 target/release/trinity-daemon ~/.local/bin/trinity-daemon
-install -Dm755 target/release/trinity-gui ~/.local/bin/trinity-gui
-install -Dm755 target/release/trinity-ctl ~/.local/bin/trinity-ctl
+just install-user
 ```
+
+This resolves the effective cargo target directory before copying
+(a `build.target-dir` override redirects builds away from
+`target/`, which would silently install stale binaries). Without
+`just`, use `cargo metadata --format-version 1 --no-deps |
+jq -r .target_directory` to find it.
 
 </details>
 
@@ -122,45 +166,41 @@ sudo modprobe uinput
 echo uinput | sudo tee /etc/modules-load.d/uinput.conf   # at boot
 ```
 
-2. Grant access to input devices and `/dev/uinput`:
-
-```bash
-sudo groupadd -r uinput 2>/dev/null || true
-sudo usermod -aG input,uinput "$USER"
-```
-
-If you used `--with-udev`, the udev rule is already installed.
-Otherwise:
+2. Device access comes from the udev rule — no group membership: the
+   Naga Trinity (1532:0067) is tagged `uaccess`, so logind grants the
+   active session access and revokes it on logout. `/dev/uinput` stays
+   covered by the `uinput` group fallback (recent systemd versions
+   already tag it with `uaccess`). If you used `--with-udev`, the rule
+   is already installed; otherwise:
 
 ```bash
 sudo cp packaging/60-trinity-mapper.rules /etc/udev/rules.d/
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-3. Log out and back in (group changes require a new session).
+3. Log out and back in (udev/logind changes require a new session).
 
-4. Start the engine and GUI:
+4. Start the daemon as a systemd user service (see
+   [Daemon service](#daemon-service)) and launch the GUI:
 
 ```bash
-trinity-daemon &
 trinity-gui &
 ```
 
-Or enable the systemd user service (if installed with `--with-service`):
-
-```bash
-systemctl --user enable --now trinity-mapper.service
-```
+Without the service, run `trinity-daemon` by hand instead.
 
 ### Troubleshooting
 
 <details>
 <summary>Mouse completely stops responding after enabling remapping</summary>
 
-The daemon holds an exclusive grab. Kill it and the mouse returns to native mode:
+The daemon holds an exclusive grab. Stop it and the mouse returns to
+native mode:
 
 ```bash
-pkill trinity-daemon
+just service-stop                             # service installed (clone)
+systemctl --user stop trinity-mapper.service  # service installed
+pkill -x trinity-daemon                       # daemon run by hand
 ```
 
 </details>
@@ -172,10 +212,13 @@ The `uinput` module is not loaded or you lack permissions:
 
 ```bash
 lsmod | grep uinput           # check module
-sudo modprobe uinput           # load it
-groups | grep -w input        # check group
-groups | grep -w uinput       # check group
+sudo modprobe uinput          # load it
 ```
+
+Also make sure the udev rule is installed (see
+[requirements](#requirements)) and that you logged out and back in
+after installing it. When the daemon runs under systemd, its logs are
+in the journal (see [Daemon service](#daemon-service)).
 
 </details>
 
@@ -190,16 +233,63 @@ recalibration from Settings → Diagnostics.
 
 ## Usage
 
-1. Start the engine: `trinity-daemon` (or the systemd unit above).
+1. Start the engine as a user service (see
+   [Daemon service](#daemon-service)) or by hand: `trinity-daemon`.
 2. Start the GUI: `trinity-gui`.
 3. **First run**: launch the guided calibration and press the side buttons
    1 → 12 once.
 4. Click a grid cell and press the key to assign (hold modifiers to build
-   combos like `Ctrl+1`). Right-click a cell to clear it.
+   combos like `Ctrl+1`). Right-click a cell to clear it. Some side
+   buttons emit firmware chords in one report (e.g. button 11 sends
+   `Shift`+`` ² ``): when such a button is mapped, the companion codes
+   are swallowed; unmapped buttons keep the raw passthrough.
 5. The **active** toggle enables/disables remapping on the fly.
 
 Profiles live in `~/.config/razer-trinity-mapper/` (one TOML file per
 profile + `calibration.toml`).
+
+## Daemon service
+
+The daemon is meant to run as a **systemd user service**: started at
+login, relaunched on crash (`Restart=on-failure`), stopped by the
+manager.
+
+### Enable it
+
+```bash
+./install.sh --with-service   # installs and enables in one step
+# or, from a clone:
+just service-install
+```
+
+Both run `daemon-reload` + `enable --now`: the service starts
+immediately and at every login. If a daemon was started by hand, stop
+it first — the device grab is exclusive, two instances conflict.
+
+### Control it
+
+```bash
+just service-status   # systemctl --user status trinity-mapper.service
+just service-start
+just service-stop     # systemd StopUnit — the safe way down
+just deploy           # rebuild, install binaries, restart if active
+```
+
+The GUI can drive the service too: a **Start the daemon** button
+appears on the "daemon unreachable" card, and **Settings →
+Diagnostics** has a restart button. Both go through D-Bus
+(`org.freedesktop.systemd1`) — never a spawned process. When the unit
+is not installed, the exact install commands are shown instead. There
+is deliberately **no stop button in the GUI**: `Restart=on-failure`
+does not relaunch a clean exit, so a stop belongs to the service
+manager (`just service-stop`), never to the daemon's shutdown request.
+
+### Logs
+
+```bash
+journalctl --user -u trinity-mapper.service -f      # follow
+journalctl --user -u trinity-mapper.service -n 100  # last 100 lines
+```
 
 ## Uninstall
 
@@ -222,6 +312,17 @@ From a clone:
 ### Via pacman (AUR, when available)
 ```bash
 sudo pacman -R razer-trinity-mapper
+```
+
+### Via dnf / zypper (OBS package)
+```bash
+sudo dnf remove razer-trinity-mapper      # Fedora
+sudo zypper remove razer-trinity-mapper   # openSUSE
+```
+
+### Via apt (.deb)
+```bash
+sudo apt remove razer-trinity-mapper
 ```
 
 User config (`~/.config/razer-trinity-mapper/`) is never removed by

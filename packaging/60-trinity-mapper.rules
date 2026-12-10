@@ -1,2 +1,10 @@
-# razer-trinity-mapper — uinput access
+# razer-trinity-mapper udev rules
+#
+# Naga Trinity (1532:0067): logind grants device access to the active
+# session via uaccess and revokes it on logout — no group membership,
+# no read access to other input devices.
+SUBSYSTEM=="input", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0067", TAG+="uaccess"
+
+# Virtual output device fallback for setups where uinput is not tagged
+# with uaccess (recent systemd versions already tag /dev/uinput).
 KERNEL=="uinput", GROUP="uinput", MODE="0660"

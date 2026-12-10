@@ -20,8 +20,8 @@ pub const MIRROR_DEVICE_NAME: &str = "trinity-mapper-mirror";
 /// `begin_calibration` switches to guided calibration mode (captured codes
 /// are swallowed, the rest is forwarded raw).
 pub struct Engine<S, O> {
-    source: S,
-    sink: O,
+    pub(crate) source: S,
+    pub(crate) sink: O,
     translator: Option<Translator>,
     calibration: Option<Calibration>,
     profile: Option<Profile>,
@@ -67,18 +67,31 @@ impl<S: InputEventSource, O: OutputEventSink> Engine<S, O> {
         Ok(())
     }
 
+    /// Stops the engine: releases held keys, releases the source and
+    /// destroys the mirror. Every teardown step runs even when an
+    /// earlier one failed (a dead sink must never leave the grab in
+    /// place); the first failure is returned.
     pub fn stop(&mut self) -> Result<(), AppError> {
         let Some(mut translator) = self.translator.take() else {
             return Err(AppError::InvalidState("engine is not active".into()));
         };
         let cleanup = translator.release_all();
-        if !cleanup.is_empty() {
-            self.sink.emit(&cleanup)?;
+        let mut failure = if cleanup.is_empty() {
+            None
+        } else {
+            self.sink.emit(&cleanup).err()
+        };
+        if let Err(err) = self.source.release() {
+            failure = failure.or(Some(err));
         }
-        self.source.release()?;
-        self.sink.destroy()?;
+        if let Err(err) = self.sink.destroy() {
+            failure = failure.or(Some(err));
+        }
         self.calibrating = None;
-        Ok(())
+        match failure {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     pub fn set_calibration(&mut self, calibration: Calibration) -> Result<(), AppError> {
@@ -213,9 +226,7 @@ impl<S: InputEventSource, O: OutputEventSink> Engine<S, O> {
                 actions.push(forwarded(event));
             }
         } else if let Some(translator) = self.translator.as_mut() {
-            for event in &events {
-                actions.extend(translator.translate(event));
-            }
+            actions.extend(translator.translate_batch(&events));
         }
         if !actions.is_empty() {
             self.sink.emit(&actions)?;
@@ -235,7 +246,8 @@ fn forwarded(event: &InputEvent) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{BTN_LEFT, KEY_PRESS};
+    use crate::event::{BTN_LEFT, KEY_PRESS, KEY_RELEASE};
+    use crate::ports::OutputEventSink;
     use crate::testing::{FakeSink, FakeSource};
     use crate::testkit::{full_calibration, node, profile_fixture};
 
@@ -391,6 +403,61 @@ mod tests {
         let mut engine = started_engine(vec![]);
         let err = engine.start(&[node()], &Caps::new()).unwrap_err();
         assert!(matches!(err, AppError::InvalidState(_)));
+    }
+
+    /// Sink whose emit path fails once its small budget of successful
+    /// emissions is spent (test double).
+    struct BrokenSink {
+        remaining_ok: usize,
+        destroys: usize,
+    }
+
+    impl OutputEventSink for BrokenSink {
+        fn create(&mut self, _name: &str, _caps: &Caps) -> Result<(), AppError> {
+            Ok(())
+        }
+
+        fn emit(&mut self, _actions: &[Action]) -> Result<(), AppError> {
+            if self.remaining_ok == 0 {
+                return Err(AppError::Port("sink broken".into()));
+            }
+            self.remaining_ok -= 1;
+            Ok(())
+        }
+
+        fn destroy(&mut self) -> Result<(), AppError> {
+            self.destroys += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stop_tears_down_even_when_the_sink_fails() {
+        // One successful emission holds keys through the translation;
+        // the next one (stop's release batch) fails through the broken
+        // sink: the source release and mirror destroy must still run
+        // (otherwise a device loss could leave the grab in place).
+        let mut engine = Engine::new(
+            FakeSource::new(),
+            BrokenSink {
+                remaining_ok: 1,
+                destroys: 0,
+            },
+        );
+        engine.start(&[node()], &Caps::new()).unwrap();
+        engine.set_calibration(full_calibration()).unwrap();
+        engine
+            .set_profile(profile_fixture(&[(1, Vec::new(), KeyCode::KEY_1)]))
+            .unwrap();
+        engine
+            .source
+            .push_batch(vec![InputEvent::key(node(), 101, KEY_PRESS)]);
+        engine.run_once().unwrap();
+
+        let err = engine.stop().unwrap_err();
+        assert_eq!(err, AppError::Port("sink broken".into()));
+        assert!(engine.source.release_count() >= 1);
+        assert_eq!(engine.sink.destroys, 1);
     }
 
     #[test]
@@ -638,6 +705,43 @@ mod tests {
         assert_eq!(
             calibration.get(Button::new(11).unwrap()).map(|c| c.code()),
             Some(111)
+        );
+    }
+
+    #[test]
+    fn run_once_swallows_chord_companion_codes() {
+        // Real firmware chord on button 11: [shift, grave] arrives as
+        // one report; the mapped button 11 must emit only its combo.
+        let mut source = FakeSource::new();
+        source.push_batch(vec![
+            InputEvent::key(node(), 111, KEY_PRESS),
+            InputEvent::key(node(), 110, KEY_PRESS),
+        ]);
+        source.push_batch(vec![
+            InputEvent::key(node(), 111, KEY_RELEASE),
+            InputEvent::key(node(), 110, KEY_RELEASE),
+        ]);
+        let mut engine = Engine::new(source, FakeSink::new());
+        engine.start(&[node()], &Caps::new()).unwrap();
+        engine.set_calibration(full_calibration()).unwrap();
+        engine
+            .set_profile(profile_fixture(&[(11, Vec::new(), KeyCode::KEY_P)]))
+            .unwrap();
+        engine.run_once().unwrap();
+        engine.run_once().unwrap();
+        let sink = &engine.sink;
+        assert_eq!(
+            sink.emitted(),
+            vec![
+                Action::Key {
+                    key: KeyCode::KEY_P,
+                    pressed: true
+                },
+                Action::Key {
+                    key: KeyCode::KEY_P,
+                    pressed: false
+                },
+            ]
         );
     }
 

@@ -3664,7 +3664,7 @@ dependencies = [
 
 [[package]]
 name = "trinity-app"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3673,11 +3673,11 @@ dependencies = [
 
 [[package]]
 name = "trinity-core"
-version = "0.2.2"
+version = "0.3.0"
 
 [[package]]
 name = "trinity-daemon"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3688,7 +3688,7 @@ dependencies = [
 
 [[package]]
 name = "trinity-gui"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "iced",
@@ -3697,12 +3697,13 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "trinity-app",
  "trinity-core",
+ "trinity-infra",
  "xkbcommon",
 ]
 
 [[package]]
 name = "trinity-infra"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "evdev",
@@ -3711,6 +3712,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "trinity-app",
  "trinity-core",
+ "zbus",
 ]
 
 [[package]]
