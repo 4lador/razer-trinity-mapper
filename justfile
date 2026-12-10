@@ -53,16 +53,16 @@ build:
 # Install binaries to ~/.local/bin
 install-user:
 	cargo build --release -p trinity-daemon -p trinity-gui
-	install -Dm755 "{{target_dir}}/trinity-daemon" ~/.local/bin/trinity-daemon
-	install -Dm755 "{{target_dir}}/trinity-gui" ~/.local/bin/trinity-gui
-	install -Dm755 "{{target_dir}}/trinity-ctl" ~/.local/bin/trinity-ctl
+	install -Dm755 "{{target_dir}}/release/trinity-daemon" ~/.local/bin/trinity-daemon
+	install -Dm755 "{{target_dir}}/release/trinity-gui" ~/.local/bin/trinity-gui
+	install -Dm755 "{{target_dir}}/release/trinity-ctl" ~/.local/bin/trinity-ctl
 
 # Build, install binaries to ~/.local/bin, restart the service if active
 deploy:
 	cargo build --release -p trinity-daemon -p trinity-gui
-	install -Dm755 "{{target_dir}}/trinity-daemon" ~/.local/bin/trinity-daemon
-	install -Dm755 "{{target_dir}}/trinity-gui" ~/.local/bin/trinity-gui
-	install -Dm755 "{{target_dir}}/trinity-ctl" ~/.local/bin/trinity-ctl
+	install -Dm755 "{{target_dir}}/release/trinity-daemon" ~/.local/bin/trinity-daemon
+	install -Dm755 "{{target_dir}}/release/trinity-gui" ~/.local/bin/trinity-gui
+	install -Dm755 "{{target_dir}}/release/trinity-ctl" ~/.local/bin/trinity-ctl
 	@if systemctl --user is-active --quiet {{service_unit}}; then \
 		systemctl --user restart {{service_unit}} \
 		&& echo "service restarted"; \
