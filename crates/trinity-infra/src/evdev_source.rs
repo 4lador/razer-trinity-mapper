@@ -154,32 +154,50 @@ impl Drop for EvdevSource {
     }
 }
 
+/// Whether `revents` mark the reader dead: `POLLERR` or `POLLHUP`
+/// mean the kernel dropped the device (USB removal), with or without a
+/// readable `POLLIN` — reading stays signaled by `POLLIN` alone.
+fn reader_dead(revents: PollFlags) -> bool {
+    revents.intersects(PollFlags::POLLERR | PollFlags::POLLHUP)
+}
+
 fn reader_loop(
     mut devices: Vec<(NodeId, evdev::Device)>,
     sender: std::sync::mpsc::Sender<Vec<InputEvent>>,
     shutdown: Arc<AtomicBool>,
 ) {
-    while !shutdown.load(Ordering::Relaxed) {
+    'reader: while !shutdown.load(Ordering::Relaxed) {
         let ready = {
             let mut fds: Vec<PollFd> = devices
                 .iter()
                 .map(|(_, device)| PollFd::new(device.as_fd(), PollFlags::POLLIN))
                 .collect();
             match poll(&mut fds, POLL_TIMEOUT_MS) {
-                Ok(_) => (0..devices.len())
-                    .filter(|&index| {
-                        fds[index]
-                            .revents()
-                            .is_some_and(|revents| revents.contains(PollFlags::POLLIN))
-                    })
-                    .collect::<Vec<usize>>(),
+                Ok(_) => {
+                    // The poll interest is POLLIN only, so revents is
+                    // the sole place the kernel reports a dead fd;
+                    // exit so the channel closes and the app sees the
+                    // source as lost.
+                    if fds.iter().any(|fd| fd.revents().is_some_and(reader_dead)) {
+                        break 'reader;
+                    }
+                    (0..devices.len())
+                        .filter(|&index| {
+                            fds[index]
+                                .revents()
+                                .is_some_and(|revents| revents.contains(PollFlags::POLLIN))
+                        })
+                        .collect::<Vec<usize>>()
+                }
                 Err(_) => break,
             }
         };
         for index in ready {
             let (node, device) = &mut devices[index];
+            // A failed read (ENODEV after removal) is reader death
+            // too: exit instead of silently skipping the device.
             let Ok(events) = device.fetch_events() else {
-                continue;
+                break 'reader;
             };
             let reports = group_reports(
                 node,
@@ -281,6 +299,24 @@ mod tests {
                 vec![InputEvent::key(node.clone(), 13, 1)],
             ]
         );
+    }
+
+    #[test]
+    fn pollin_alone_keeps_the_reader_alive() {
+        assert!(!reader_dead(PollFlags::POLLIN));
+        assert!(!reader_dead(PollFlags::empty()));
+    }
+
+    #[test]
+    fn hangup_kills_the_reader_even_with_pollin() {
+        assert!(reader_dead(PollFlags::POLLHUP));
+        assert!(reader_dead(PollFlags::POLLIN | PollFlags::POLLHUP));
+    }
+
+    #[test]
+    fn error_kills_the_reader_even_with_pollin() {
+        assert!(reader_dead(PollFlags::POLLERR));
+        assert!(reader_dead(PollFlags::POLLIN | PollFlags::POLLERR));
     }
 
     #[test]
