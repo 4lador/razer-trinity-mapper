@@ -1,5 +1,5 @@
 Name:           razer-trinity-mapper
-Version:        0.2.2
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Razer Naga Trinity 12-button remapper for Linux
 
