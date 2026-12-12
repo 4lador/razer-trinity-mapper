@@ -208,7 +208,10 @@ if [ "$WITH_SERVICE" = 1 ]; then
     sed "s|%h/.local/bin|$PREFIX|" "$TMPDIR/trinity-mapper.service" \
         > "$HOME/.config/systemd/user/trinity-mapper.service"
     systemctl --user daemon-reload
-    if pgrep -x trinity-daemon >/dev/null 2>&1; then
+    if systemctl --user is-active --quiet trinity-mapper.service; then
+        echo "note: the daemon is already managed by the service - it keeps"
+        echo "      running, and the next restart picks up the new binaries."
+    elif pgrep -x trinity-daemon >/dev/null 2>&1; then
         echo "note: a trinity-daemon process is already running outside systemd."
         echo "      stop it (kill <pid>) so the service can take over the device:"
         echo "      the daemon grabs the mouse exclusively, two instances conflict."
