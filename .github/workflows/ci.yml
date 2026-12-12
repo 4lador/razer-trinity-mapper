@@ -53,6 +53,9 @@ jobs:
           cp target/release/trinity-ctl dist/
           cp packaging/60-trinity-mapper.rules dist/
           cp packaging/trinity-mapper.service dist/
+          mkdir -p dist/packaging/icons
+          cp packaging/razer-trinity-mapper.desktop dist/packaging/
+          cp -r packaging/icons/hicolor dist/packaging/icons/
           tar -czf "razer-trinity-mapper-${{ github.ref_name }}-x86_64.tar.gz" -C dist .
           sha256sum "razer-trinity-mapper-${{ github.ref_name }}-x86_64.tar.gz" \
             > "razer-trinity-mapper-${{ github.ref_name }}-x86_64.tar.gz.sha256"

@@ -33,6 +33,20 @@ install -Dm644 packaging/60-trinity-mapper.rules \
     %{buildroot}%{_udevrulesdir}/60-trinity-mapper.rules
 install -Dm644 packaging/trinity-mapper-system.service \
     %{buildroot}%{_userunitdir}/trinity-mapper.service
+install -Dm644 packaging/razer-trinity-mapper.desktop \
+    %{buildroot}%{_datadir}/applications/razer-trinity-mapper.desktop
+install -Dm644 packaging/icons/hicolor/256x256/apps/razer-trinity-mapper.png \
+    %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/razer-trinity-mapper.png
+install -Dm644 packaging/icons/hicolor/128x128/apps/razer-trinity-mapper.png \
+    %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/razer-trinity-mapper.png
+install -Dm644 packaging/icons/hicolor/48x48/apps/razer-trinity-mapper.png \
+    %{buildroot}%{_datadir}/icons/hicolor/48x48/apps/razer-trinity-mapper.png
+install -Dm644 packaging/icons/hicolor/32x32/apps/razer-trinity-mapper.png \
+    %{buildroot}%{_datadir}/icons/hicolor/32x32/apps/razer-trinity-mapper.png
+install -Dm644 packaging/icons/hicolor/24x24/apps/razer-trinity-mapper.png \
+    %{buildroot}%{_datadir}/icons/hicolor/24x24/apps/razer-trinity-mapper.png
+install -Dm644 packaging/icons/hicolor/16x16/apps/razer-trinity-mapper.png \
+    %{buildroot}%{_datadir}/icons/hicolor/16x16/apps/razer-trinity-mapper.png
 
 %files
 %license LICENSE
@@ -41,5 +55,12 @@ install -Dm644 packaging/trinity-mapper-system.service \
 %{_bindir}/trinity-ctl
 %{_udevrulesdir}/60-trinity-mapper.rules
 %{_userunitdir}/trinity-mapper.service
+%{_datadir}/applications/razer-trinity-mapper.desktop
+%{_datadir}/icons/hicolor/256x256/apps/razer-trinity-mapper.png
+%{_datadir}/icons/hicolor/128x128/apps/razer-trinity-mapper.png
+%{_datadir}/icons/hicolor/48x48/apps/razer-trinity-mapper.png
+%{_datadir}/icons/hicolor/32x32/apps/razer-trinity-mapper.png
+%{_datadir}/icons/hicolor/24x24/apps/razer-trinity-mapper.png
+%{_datadir}/icons/hicolor/16x16/apps/razer-trinity-mapper.png
 
 %changelog
