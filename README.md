@@ -65,24 +65,12 @@ now and at login).
 ### Other install methods
 
 <details>
-<summary>Fedora / openSUSE (OBS repository — from v0.3.0)</summary>
+<summary>Fedora / openSUSE (OBS repository — planned)</summary>
 
-Fedora (adjust the version in the URL):
-
-```bash
-sudo dnf config-manager addrepo --from-repofile=\
-https://download.opensuse.org/repositories/home:/4lador:/razer-trinity-mapper/Fedora_44/home:4lador:razer-trinity-mapper.repo
-sudo dnf install razer-trinity-mapper
-```
-
-openSUSE Tumbleweed:
-
-```bash
-sudo zypper ar -f https://download.opensuse.org/repositories/home:/4lador:/razer-trinity-mapper/openSUSE_Tumbleweed/home:4lador:razer-trinity-mapper.repo
-sudo zypper refresh && sudo zypper install razer-trinity-mapper
-```
-
-The udev rule and systemd user service are installed by the package.
+An OBS repository (`home:4lador:razer-trinity-mapper`) is planned but
+**not published yet** — the `dnf`/`zypper` instructions will appear here
+once it goes live. Meanwhile, use the installer or the `.deb` from the
+releases page.
 
 </details>
 
@@ -315,12 +303,6 @@ From a clone:
 ### Via pacman (AUR, when available)
 ```bash
 sudo pacman -R razer-trinity-mapper
-```
-
-### Via dnf / zypper (OBS package)
-```bash
-sudo dnf remove razer-trinity-mapper      # Fedora
-sudo zypper remove razer-trinity-mapper   # openSUSE
 ```
 
 ### Via apt (.deb)
