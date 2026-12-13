@@ -93,3 +93,22 @@ manage_title = "Manage profiles"
 add = "Add"
 close = "Close"
 add_placeholder = "Profile name…"
+
+[access]
+perm_title = "The daemon cannot access /dev/uinput"
+perm_body = "It started with your session and was denied write access to /dev/uinput (no uinput group). The engine is waiting — fix it below."
+perm_note = "Takes effect at your next login. The button opens the system authorization dialog once."
+perm_success = "uinput group membership requested. Log out and back in (or reboot) to activate it — the engine restarts meanwhile with the current session permissions."
+module_title = "The uinput kernel module is not loaded"
+module_body = "The daemon cannot create the mirror device: /dev/uinput does not exist."
+module_note = "Loading is immediate; the checkbox also loads the module at every boot."
+module_success = "Module loaded. The engine starts right away; the boot persistence is recorded when checked."
+persist = "Load uinput at every boot (/etc/modules-load.d)"
+fix_button = "Fix with the system password"
+show_commands = "Show the commands"
+success_title = "Fix applied"
+username_missing = "Cannot resolve your username: run `id -un` once"
+
+[stopped]
+title = "Engine stopped"
+retry = "Restart the engine"

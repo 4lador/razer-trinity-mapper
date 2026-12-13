@@ -1,3 +1,4 @@
+mod access;
 mod icons;
 mod ipc;
 mod keys;
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use iced::keyboard::{Key, Modifiers};
 use iced::{Element, Subscription, Task};
+use trinity_app::error::AccessProblem;
 use trinity_app::ipc::{ButtonMappingDto, ProfileDto, Request, Response, Status};
 use trinity_app::ports::ServiceControl;
 use trinity_app::use_cases::service::{ServiceAction, ServiceOutcome};
@@ -21,6 +23,8 @@ use trinity_core::combo::KeyCombination;
 use trinity_core::key::KeyCode;
 use trinity_core::modifier::Modifier;
 use trinity_infra::systemd::SystemdServiceControl;
+
+use rust_i18n::t;
 
 use crate::ipc::{DAEMON_UNREACHABLE, DaemonClient};
 use crate::layout::KeyboardLayout;
@@ -102,6 +106,12 @@ enum Message {
     CancelDeleteProfile,
     ServiceRequested(ServiceAction),
     ServiceFinished(Result<ServiceOutcome, String>),
+    FixAccess(AccessProblem),
+    AccessFixDone(Result<(), String>),
+    AccessFixNeedsUsername,
+    ToggleAccessPersist,
+    ToggleAccessCommands,
+    DismissAccessFixed,
 }
 
 /// Page displayed in the main scene.
@@ -138,6 +148,14 @@ struct App {
     service: Arc<dyn ServiceControl>,
     /// Help shown when the daemon unit is not installed.
     service_help: bool,
+    /// Current username, resolved once (`id -un`) for the group fix.
+    username: Option<String>,
+    /// Set while the access banner shows its success state.
+    access_fixed: Option<AccessProblem>,
+    /// Whether the module fix also persists at every boot.
+    access_persist: bool,
+    /// Whether the access banner shows the terminal commands.
+    access_show_commands: bool,
 }
 
 impl App {
@@ -167,6 +185,10 @@ impl App {
             rename_input: String::new(),
             service: Arc::new(SystemdServiceControl::new()),
             service_help: false,
+            username: access::current_username(),
+            access_fixed: None,
+            access_persist: true,
+            access_show_commands: false,
         };
         rust_i18n::set_locale(app.settings.effective_locale().as_str());
         app
@@ -433,6 +455,41 @@ impl App {
             }
             Message::ServiceRequested(action) => self.request_service(action),
             Message::ServiceFinished(result) => self.handle_service_result(result),
+            Message::FixAccess(problem) => {
+                self.notice = None;
+                access::fix_task(problem, self.username.clone(), self.access_persist)
+            }
+            Message::AccessFixDone(result) => match result {
+                Ok(()) => {
+                    // The fix ran: remember which problem was solved
+                    // (success banner) and ask the daemon to start.
+                    self.access_fixed = self.status.as_ref().and_then(|s| s.access_hint);
+                    Task::batch([
+                        self.send(Request::SetEnabled { enabled: true }),
+                        self.send(Request::GetStatus),
+                    ])
+                }
+                Err(message) => {
+                    self.toast_error(message);
+                    Task::none()
+                }
+            },
+            Message::AccessFixNeedsUsername => {
+                self.toast_error(t!("access.username_missing").to_string());
+                Task::none()
+            }
+            Message::ToggleAccessPersist => {
+                self.access_persist = !self.access_persist;
+                Task::none()
+            }
+            Message::ToggleAccessCommands => {
+                self.access_show_commands = !self.access_show_commands;
+                Task::none()
+            }
+            Message::DismissAccessFixed => {
+                self.access_fixed = None;
+                Task::none()
+            }
         }
     }
 
@@ -443,6 +500,10 @@ impl App {
                 self.service_help = false;
                 let previous_profile = self.status.as_ref().and_then(|s| s.profile.clone());
                 self.status = Some(status.clone());
+                // A running engine clears the access success banner.
+                if status.enabled {
+                    self.access_fixed = None;
+                }
                 if !status.calibrating {
                     self.finishing_calibration = false;
                 }

@@ -93,3 +93,22 @@ manage_title = "Profile verwalten"
 add = "Hinzufügen"
 close = "Schließen"
 add_placeholder = "Profilname…"
+
+[access]
+perm_title = "Der Daemon kann nicht auf /dev/uinput zugreifen"
+perm_body = "Er wurde mit Ihrer Sitzung gestartet und erhielt keinen Schreibzugriff auf /dev/uinput (keine uinput-Gruppe). Die Engine wartet — beheben Sie es unten."
+perm_note = "Wirksam bei der nächsten Anmeldung. Der Button öffnet den Systemdialog genau einmal."
+perm_success = "uinput-Gruppenmitgliedschaft angefordert. Melden Sie sich ab und wieder an (oder starten Sie neu), um sie zu aktivieren — die Engine wird unterdessen mit den Rechten der aktuellen Sitzung neu gestartet."
+module_title = "Das Kernelmodul uinput ist nicht geladen"
+module_body = "Der Daemon kann das Spiegelgerät nicht anlegen: /dev/uinput existiert nicht."
+module_note = "Das Laden erfolgt sofort; das Kästchen lädt das Modul auch bei jedem Start."
+module_success = "Modul geladen. Die Engine startet sofort; die Persistenz beim Start wird bei aktiviertem Kästchen gespeichert."
+persist = "uinput bei jedem Start laden (/etc/modules-load.d)"
+fix_button = "Mit dem Systempasswort beheben"
+show_commands = "Befehle anzeigen"
+success_title = "Behebt"
+username_missing = "Benutzername nicht auflösbar: einmal `id -un` ausführen"
+
+[stopped]
+title = "Engine gestoppt"
+retry = "Engine neu starten"

@@ -93,3 +93,22 @@ manage_title = "Gestionar perfiles"
 add = "Añadir"
 close = "Cerrar"
 add_placeholder = "Nombre del perfil…"
+
+[access]
+perm_title = "El daemon no puede acceder a /dev/uinput"
+perm_body = "Se inició con tu sesión y se le denegó la escritura en /dev/uinput (sin grupo uinput). El motor espera — corrígelo abajo."
+perm_note = "Surte efecto en el próximo inicio de sesión. El botón abre el diálogo del sistema una sola vez."
+perm_success = "Pertenencia al grupo uinput solicitada. Cierra y vuelve a abrir la sesión (o reinicia) para activarla — el motor se reinicia mientras tanto con los permisos de la sesión actual."
+module_title = "El módulo del kernel uinput no está cargado"
+module_body = "El daemon no puede crear el dispositivo espejo: /dev/uinput no existe."
+module_note = "La carga es inmediata; la casilla también lo carga en cada arranque."
+module_success = "Módulo cargado. El motor arranca de inmediato; la persistencia en el arranque se guarda si la casilla está marcada."
+persist = "Cargar uinput en cada arranque (/etc/modules-load.d)"
+fix_button = "Corregir con la contraseña del sistema"
+show_commands = "Mostrar los comandos"
+success_title = "Corregido"
+username_missing = "No se puede resolver tu usuario: ejecuta `id -un` una vez"
+
+[stopped]
+title = "Motor detenido"
+retry = "Reiniciar el motor"

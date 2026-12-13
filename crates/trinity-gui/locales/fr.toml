@@ -93,3 +93,22 @@ manage_title = "Gérer les profils"
 add = "Ajouter"
 close = "Fermer"
 add_placeholder = "Nom du profil…"
+
+[access]
+perm_title = "Le daemon n'a pas accès à /dev/uinput"
+perm_body = "Démarré en même temps que ta session, il s'est vu refuser l'écriture sur /dev/uinput (groupe uinput absent). Le moteur attend — corrige ci-dessous."
+perm_note = "Prise d'effet au prochain login. Le bouton ouvre le dialogue système une seule fois."
+perm_success = "Groupe uinput demandé. Déconnecte-toi puis reconnecte-toi (ou redémarre) pour l'activer — le moteur est relancé entre-temps avec les droits de la session actuelle."
+module_title = "Le module noyau uinput n'est pas chargé"
+module_body = "Le daemon ne peut pas créer le périphérique miroir : /dev/uinput est introuvable."
+module_note = "Le chargement est immédiat ; la case cochée le charge aussi à chaque démarrage."
+module_success = "Module chargé. Le moteur démarre immédiatement ; la persistance au démarrage est enregistrée si la case est cochée."
+persist = "Charger uinput à chaque démarrage (/etc/modules-load.d)"
+fix_button = "Corriger avec le mot de passe système"
+show_commands = "Afficher les commandes"
+success_title = "Correction appliquée"
+username_missing = "Impossible de résoudre ton nom d'utilisateur : lance `id -un` une fois"
+
+[stopped]
+title = "Moteur arrêté"
+retry = "Réactiver le moteur"

@@ -139,6 +139,53 @@ impl<C: ServiceControl + ?Sized> ServiceControl for &C {
     }
 }
 
+/// One privileged command run through the session's authorization
+/// agent (polkit): the user confirms once in the native desktop
+/// dialog, the command runs as root. `Send + Sync` so the GUI can
+/// run it on a worker thread.
+pub trait PrivilegedRunner: Send + Sync {
+    /// Runs the command; the error embeds the program and its output
+    /// on non-zero exit.
+    fn run(&self, command: &PrivilegedCommand) -> Result<(), AppError>;
+}
+
+/// A command the GUI asks the user to authorize once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivilegedCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    /// Text piped to the command's stdin, if any (`tee`-style).
+    pub stdin: Option<String>,
+}
+
+impl PrivilegedCommand {
+    /// Program with plain arguments, no stdin.
+    pub fn args(program: &str, args: &[&str]) -> Self {
+        Self {
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            stdin: None,
+        }
+    }
+
+    /// Program fed `input` on its standard input.
+    pub fn piped(program: &str, args: &[&str], input: &str) -> Self {
+        Self {
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            stdin: Some(input.to_owned()),
+        }
+    }
+
+    /// One-line rendering for logs and error messages.
+    pub fn summary(&self) -> String {
+        std::iter::once(self.program.as_str())
+            .chain(self.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
