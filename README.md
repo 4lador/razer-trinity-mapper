@@ -14,20 +14,7 @@ window, a 3×4 grid mirroring the mouse, click a button, press a key — done.
 The headless engine works at the **kernel level** (evdev grab + uinput), so
 remapping is transparent to Wayland, X11 and games.
 
-```
-┌─────────────────────────────┐
-│ Trinity Mapper      [active]│
-│                             │
-│  ┌────┐ ┌────┐ ┌────┐       │
-│  │ 1  │ │ 2  │ │ 3  │      │  click a cell,
-│  │ctrl│ │ a  │ │ f  │      │  press a key,
-│  │ +1 │ │    │ │    │      │  it's mapped.
-│  └────┘ └────┘ └────┘       │
-│  … (full 3×4 grid)          │
-│                             │
-│  [profile: mmo ▾] [recalibrate]│
-└─────────────────────────────┘
-```
+![Trinity Mapper main window](docs/img/trinity-gui-main.png)
 
 ## Features
 
@@ -60,7 +47,9 @@ to `~/.local/bin` (add `--system` to install to `/usr/local/bin` instead).
 The archive checksum is verified when the release publishes one; releases
 are not GPG-signed. Prefer a package manager install below for tracked
 upgrades and clean removal. Then follow the [requirements](#requirements)
-steps.
+steps. The install also sets up an **application launcher + icon** in
+your applications menu, so Trinity Mapper starts like any other app
+(`--uninstall` removes it).
 
 ### With udev rule + systemd service
 
