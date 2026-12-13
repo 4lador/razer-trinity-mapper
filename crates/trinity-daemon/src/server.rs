@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use trinity_app::engine::Engine;
-use trinity_app::error::AppError;
+use trinity_app::error::{AccessProblem, AppError};
 use trinity_app::event::{BTN_EXTRA, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE};
 use trinity_app::ports::{CalibrationRepository, Caps, DeviceLocator, ProfileRepository};
 use trinity_core::calibration::Calibration;
@@ -28,12 +28,21 @@ const ERROR_SLEEP: Duration = Duration::from_millis(500);
 /// lock (otherwise the engine loop would hold it continuously and starve
 /// IPC responses).
 const YIELD_SLEEP: Duration = Duration::from_millis(1);
+/// Consecutive `run_once` errors before the engine stops itself and
+/// releases the grab (fail-open): a broken engine must never leave the
+/// mouse dead with the grab held.
+const FAIL_OPEN_AFTER: u32 = 5;
+/// Startup re-grab attempts before giving up (~48 s with the backoff):
+/// the GUI then shows the access hint and the user acts. A device lost
+/// while the engine was running keeps retrying forever (SPEC-019).
+const MAX_STARTUP_ATTEMPTS: usize = 12;
 
 /// Status shown while the device is lost and the daemon re-grabs it
 /// automatically (instead of a generic adapter error).
 const DEVICE_LOST_ERROR: &str = "device lost, reconnecting automatically";
 
 /// Server configuration (overridable paths, mostly for tests).
+#[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub socket_path: PathBuf,
     pub profiles_dir: PathBuf,
@@ -90,9 +99,20 @@ struct EngineState {
     /// backoff runs; `None` once the device is back (or was never
     /// lost).
     regrab: Option<usize>,
+    /// True when the re-grab follows a running engine losing the
+    /// device (SPEC-019: retry forever). False for startup retries
+    /// (engine never started), which give up at
+    /// [`MAX_STARTUP_ATTEMPTS`].
+    persistent_regrab: bool,
     suspended: bool,
     profile_name: Option<String>,
     calibration: Option<Calibration>,
+    /// Why the engine could not access `/dev/uinput`, when known —
+    /// surfaced in `Status` for the GUI one-click fix.
+    access_hint: Option<AccessProblem>,
+    /// Consecutive `run_once` errors; triggers fail-open at
+    /// [`FAIL_OPEN_AFTER`], reset on the first success.
+    consecutive_errors: u32,
     error: Option<String>,
     error_at: Option<String>,
     calibration_log: usize,
@@ -131,6 +151,38 @@ fn clear_error(state: &mut EngineState) {
     state.error_at = None;
 }
 
+/// Access problem carried by a start error, if any.
+fn access_hint_of(err: &AppError) -> Option<AccessProblem> {
+    match err {
+        AppError::Access(problem) => Some(*problem),
+        _ => None,
+    }
+}
+
+/// Kicks the bounded re-grab backoff after a failed engine start
+/// (bootstrap or IPC enable): the daemon retries on its own — with
+/// the uinput ACL race at login, the second attempt usually succeeds
+/// — instead of staying idle until the next GUI click.
+fn schedule_startup_retry(state: &mut EngineState) {
+    state.regrab = Some(0);
+    state.persistent_regrab = false;
+}
+
+/// Whether a bounded startup retry sequence gives up on the next
+/// attempt — pure, tested. Persistent re-grabs (device lost while
+/// running, SPEC-019) never give up.
+fn startup_gives_up(persistent: bool, next_attempt: usize) -> bool {
+    !persistent && next_attempt >= MAX_STARTUP_ATTEMPTS
+}
+
+/// Records one `run_once` failure; `true` when the engine reached
+/// [`FAIL_OPEN_AFTER`] and must stop itself (fail-open). Pure state
+/// transition, tested.
+fn note_run_failure(state: &mut EngineState) -> bool {
+    state.consecutive_errors = state.consecutive_errors.saturating_add(1);
+    state.consecutive_errors >= FAIL_OPEN_AFTER
+}
+
 /// Daemon: remapping engine + JSON-lines IPC server.
 pub struct Server {
     config: ServerConfig,
@@ -153,9 +205,12 @@ impl Server {
                 engine: Engine::new(EvdevSource::new(), UinputSink::new()),
                 recovery,
                 regrab: None,
+                persistent_regrab: false,
                 suspended: false,
                 profile_name: None,
                 calibration: None,
+                access_hint: None,
+                consecutive_errors: 0,
                 error: None,
                 error_at: None,
                 calibration_log: 0,
@@ -229,11 +284,24 @@ impl Server {
         if let Err(err) = self.try_enable(&mut state) {
             eprintln!("trinity-daemon: engine not started: {err}");
             set_error(&mut state, err.to_string());
+            state.access_hint = access_hint_of(&err);
+            // Retry on our own (bounded): the failure at boot is often
+            // a permission race that resolves seconds later.
+            schedule_startup_retry(&mut state);
         }
         Ok(())
     }
 
     fn bind_socket(&self) -> Result<UnixListener, AppError> {
+        // A live daemon owns the socket: binding over it would steal
+        // the endpoint and leave two engines fighting for the mouse.
+        // Only a stale socket (nobody answering) gets replaced.
+        if UnixStream::connect(&self.config.socket_path).is_ok() {
+            return Err(AppError::InvalidState(format!(
+                "another daemon already listens on {}; two instances cannot share the mouse, refusing to start",
+                self.config.socket_path.display()
+            )));
+        }
         if let Some(parent) = self.config.socket_path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| AppError::Port(format!("socket directory: {err}")))?;
@@ -331,18 +399,33 @@ impl Server {
             // Engine never started: only `true` attempts the grab;
             // otherwise just remember the suspended state.
             if enabled {
-                self.try_enable(&mut state)?;
+                if let Err(err) = self.try_enable(&mut state) {
+                    // A user-triggered start failing (ACL race, module
+                    // gone): keep retrying on our own, bounded.
+                    state.access_hint = access_hint_of(&err);
+                    schedule_startup_retry(&mut state);
+                    return Err(err);
+                }
+            } else {
+                // The user disabled while the engine never started:
+                // cancel any pending startup retry.
+                state.regrab = None;
+                clear_error(&mut state);
+                state.access_hint = None;
             }
             state.suspended = !enabled;
             return Ok(());
         }
         state.suspended = !enabled;
         if enabled {
+            clear_error(&mut state);
             state.engine.resume_translation()
         } else {
             // Devices are never torn down: full passthrough instead
             // (recreating mirror + grab on toggle races the Wayland
-            // compositor).
+            // compositor). The system is in the state the user asked
+            // for: no stale error banner.
+            clear_error(&mut state);
             state.engine.suspend_translation()
         }
     }
@@ -416,6 +499,11 @@ impl Server {
         }
         let caps = full_caps(&nodes)?;
         state.engine.start(&nodes, &caps)?;
+        eprintln!("trinity-daemon: engine started ({} nodes)", nodes.len());
+        // A successful start cancels pending startup retries and any
+        // stale hint from the previous failure.
+        state.regrab = None;
+        state.access_hint = None;
         // Restore remembered state: without this, an engine restart
         // would run in passthrough with no remapping.
         if let Some(calibration) = state.calibration.clone() {
@@ -449,6 +537,7 @@ impl Server {
             captured_count,
             total_buttons: 12,
             recovering: state.regrab.is_some(),
+            access_hint: state.access_hint,
             error: state.error.clone(),
             error_at: state.error_at.clone(),
         })
@@ -481,6 +570,7 @@ fn engine_loop(state: Arc<Mutex<EngineState>>, shutdown: Arc<AtomicBool>) {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let suspended = guard.suspended;
+            let persistent = guard.persistent_regrab;
             let outcome = {
                 let EngineState {
                     engine, recovery, ..
@@ -491,14 +581,30 @@ fn engine_loop(state: Arc<Mutex<EngineState>>, shutdown: Arc<AtomicBool>) {
                 Ok(RegrabOutcome::Regrabbed) => {
                     guard.regrab = None;
                     clear_error(&mut guard);
+                    guard.access_hint = None;
                     eprintln!("trinity-daemon: device back, translation re-armed");
                 }
                 Ok(RegrabOutcome::DeviceAbsent) => {
+                    // Absent device (mouse not plugged yet, startup or
+                    // after a loss): silent, unbounded retry.
                     guard.regrab = Some(attempt.saturating_add(1));
                 }
                 Err(err) => {
-                    guard.regrab = Some(attempt.saturating_add(1));
-                    eprintln!("trinity-daemon: re-grab attempt failed: {err}");
+                    let next = attempt.saturating_add(1);
+                    guard.access_hint = access_hint_of(&err);
+                    // Startup retries give up (bounded): the GUI shows
+                    // the access hint and the user acts. A device lost
+                    // while running (SPEC-019) retries forever.
+                    if startup_gives_up(persistent, next) {
+                        guard.regrab = None;
+                        set_error(&mut guard, err.to_string());
+                        eprintln!(
+                            "trinity-daemon: giving up startup retries after {next} attempts: {err}"
+                        );
+                    } else {
+                        guard.regrab = Some(next);
+                        eprintln!("trinity-daemon: re-grab attempt failed: {err}");
+                    }
                 }
             }
             drop(guard);
@@ -511,7 +617,10 @@ fn engine_loop(state: Arc<Mutex<EngineState>>, shutdown: Arc<AtomicBool>) {
             continue;
         }
         match guard.engine.run_once() {
-            Ok(_) => log_new_captures(&mut guard),
+            Ok(_) => {
+                guard.consecutive_errors = 0;
+                log_new_captures(&mut guard)
+            }
             Err(AppError::Domain(DomainError::PhysicalCodeConflict {
                 node,
                 code,
@@ -533,19 +642,44 @@ fn engine_loop(state: Arc<Mutex<EngineState>>, shutdown: Arc<AtomicBool>) {
                 // The device is gone (unplug, suspend): tear the dead
                 // grab down cleanly, surface an explicit "device lost"
                 // status, and start the re-grab backoff (500 ms -> 1 s
-                // -> 2 s -> 5 s capped). Calibration, profile and the
-                // suspended choice are remembered for the re-grab.
+                // -> 2 s -> 5 s capped, forever — SPEC-019).
+                // Calibration, profile and the suspended choice are
+                // remembered for the re-grab.
                 eprintln!("trinity-daemon: event source lost ({detail}), re-grab backoff started");
                 if let Err(err) = guard.engine.stop() {
                     eprintln!("trinity-daemon: stopping after device loss: {err}");
                 }
                 set_error(&mut guard, DEVICE_LOST_ERROR);
                 guard.regrab = Some(0);
+                guard.persistent_regrab = true;
                 drop(guard);
                 continue;
             }
             Err(err) => {
-                set_error(&mut guard, err.to_string());
+                let message = err.to_string();
+                // Log the first occurrence of each distinct error: the
+                // loop retries every ERROR_SLEEP and must not flood
+                // the journal.
+                if guard.error.as_deref() != Some(message.as_str()) {
+                    eprintln!("trinity-daemon: engine error: {message}");
+                }
+                if note_run_failure(&mut guard) {
+                    // Fail-open: a broken engine releases the grab
+                    // instead of leaving a dead mouse behind.
+                    eprintln!(
+                        "trinity-daemon: fail-open: stopping the engine after {FAIL_OPEN_AFTER} consecutive errors, grab released"
+                    );
+                    if let Err(stop_err) = guard.engine.stop() {
+                        eprintln!("trinity-daemon: stopping after repeated errors: {stop_err}");
+                    }
+                    set_error(
+                        &mut guard,
+                        format!("engine stopped after repeated errors: {message}"),
+                    );
+                    guard.consecutive_errors = 0;
+                } else {
+                    set_error(&mut guard, message);
+                }
                 drop(guard);
                 std::thread::sleep(ERROR_SLEEP);
                 continue;
@@ -710,5 +844,85 @@ mod tests {
         assert!(server.socket_path().exists());
         drop(listener);
         let _ = std::fs::remove_file(server.socket_path());
+    }
+
+    #[test]
+    fn bind_socket_refuses_when_another_daemon_listens() {
+        let (server, _temp) = server("doublebind");
+        let listener = server.bind_socket().unwrap();
+        // A second instance must not steal the socket of a live one.
+        let second = Server::new(server.config.clone());
+        let err = second.bind_socket().unwrap_err();
+        assert!(matches!(err, AppError::InvalidState(_)));
+        drop(listener);
+        let _ = std::fs::remove_file(server.socket_path());
+        // With the first gone, a stale file gets replaced.
+        std::fs::File::create(server.socket_path()).unwrap();
+        server.bind_socket().unwrap();
+        let _ = std::fs::remove_file(server.socket_path());
+    }
+
+    #[test]
+    fn bootstrap_failure_schedules_bounded_startup_retry() {
+        let (server, _temp) = server("retry");
+        server.bootstrap().unwrap();
+        let state = server.lock_state();
+        assert!(!state.engine.is_active());
+        assert_eq!(state.regrab, Some(0));
+        assert!(!state.persistent_regrab);
+        assert!(!state.suspended);
+        assert!(state.error.is_some());
+    }
+
+    #[test]
+    fn disabling_cancels_startup_retries() {
+        let (server, _temp) = server("cancel");
+        server.bootstrap().unwrap();
+        let response = server.handle_request(Request::SetEnabled { enabled: false });
+        assert_eq!(response, Response::Ok);
+        let state = server.lock_state();
+        assert_eq!(state.regrab, None);
+        assert!(state.error.is_none());
+        assert!(state.access_hint.is_none());
+        assert!(state.suspended);
+    }
+
+    #[test]
+    fn access_hint_extracts_typed_errors_only() {
+        use trinity_app::error::AccessProblem;
+        assert_eq!(
+            access_hint_of(&AppError::Access(AccessProblem::UinputPermissionDenied)),
+            Some(AccessProblem::UinputPermissionDenied)
+        );
+        assert_eq!(
+            access_hint_of(&AppError::Port("adapter error".into())),
+            None
+        );
+        assert_eq!(
+            access_hint_of(&AppError::SourceLost("reader gone".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn bounded_startup_retries_give_up_but_lost_devices_do_not() {
+        assert!(startup_gives_up(false, MAX_STARTUP_ATTEMPTS));
+        assert!(!startup_gives_up(false, MAX_STARTUP_ATTEMPTS - 1));
+        assert!(!startup_gives_up(true, MAX_STARTUP_ATTEMPTS + 40));
+    }
+
+    #[test]
+    fn run_failures_trigger_fail_open_at_the_threshold() {
+        let (server, _temp) = server("failopen");
+        let mut state = server.lock_state();
+        state.consecutive_errors = 0;
+        // Below the threshold: counted, no fail-open.
+        for expected in 1..FAIL_OPEN_AFTER {
+            assert!(!note_run_failure(&mut state));
+            assert_eq!(state.consecutive_errors, expected);
+        }
+        // The FAIL_OPEN_AFTER-th consecutive failure trips it.
+        assert!(note_run_failure(&mut state));
+        assert_eq!(state.consecutive_errors, FAIL_OPEN_AFTER);
     }
 }

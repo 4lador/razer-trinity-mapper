@@ -1,8 +1,9 @@
 //! Technical adapters: evdev (reading), uinput (injection), TOML
-//! (persistence), by-id (discovery).
+//! (persistence), by-id (discovery), OS signals (shutdown).
 
 pub mod evdev_source;
 pub mod locator;
+pub mod shutdown;
 pub mod systemd;
 pub mod toml_store;
 pub mod uinput_sink;

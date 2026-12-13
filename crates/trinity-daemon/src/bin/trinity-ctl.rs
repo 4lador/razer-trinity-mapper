@@ -42,6 +42,9 @@ fn print_response(response: Response) {
                 "calibrated: {}",
                 if status.calibrated { "yes" } else { "no" }
             );
+            if let Some(hint) = status.access_hint {
+                println!("hint:    {hint}");
+            }
             if let Some(error) = status.error {
                 println!("error:   {error}");
             }
