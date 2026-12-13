@@ -6,8 +6,8 @@
 #   ./install.sh --system                 # system install (/usr/local/bin, sudo)
 #   ./install.sh --with-udev              # also install the udev rule
 #   ./install.sh --with-service           # also install and enable the systemd user service
-#   ./install.sh --uninstall              # remove binaries
-#   ./install.sh --uninstall --all        # remove binaries + udev + systemd + config
+#   ./install.sh --uninstall              # remove binaries + application launcher
+#   ./install.sh --uninstall --all        # remove binaries + launcher + udev + systemd + config
 set -euo pipefail
 
 # Check prerequisites
@@ -32,6 +32,14 @@ BINARIES=(trinity-daemon trinity-gui trinity-ctl)
 UDEV_RULE="/usr/lib/udev/rules.d/60-trinity-mapper.rules"
 SERVICE_FILE="$HOME/.config/systemd/user/trinity-mapper.service"
 CONFIG_DIR="$HOME/.config/razer-trinity-mapper"
+
+DESKTOP_NAME="razer-trinity-mapper.desktop"
+ICON_NAME="razer-trinity-mapper.png"
+ICON_SIZES=(256x256 128x128 48x48 32x32 24x24 16x16)
+DESKTOP_DIR_USER="$HOME/.local/share/applications"
+DESKTOP_DIR_SYSTEM="/usr/share/applications"
+ICONS_BASE_USER="$HOME/.local/share/icons/hicolor"
+ICONS_BASE_SYSTEM="/usr/share/icons/hicolor"
 
 for arg in "$@"; do
     case "$arg" in
@@ -69,6 +77,34 @@ uninstall() {
                 rm -f "$PREFIX/$bin"
             fi
             echo "  removed: $PREFIX/$bin"
+        fi
+    done
+
+    # Remove desktop entry and hicolor icons (both modes, not only --all)
+    if [ "$PREFIX" = "/usr/local/bin" ]; then
+        DESKTOP_DIR="$DESKTOP_DIR_SYSTEM"
+        ICONS_BASE="$ICONS_BASE_SYSTEM"
+    else
+        DESKTOP_DIR="$DESKTOP_DIR_USER"
+        ICONS_BASE="$ICONS_BASE_USER"
+    fi
+    if [ -f "$DESKTOP_DIR/$DESKTOP_NAME" ]; then
+        if [ "$PREFIX" = "/usr/local/bin" ]; then
+            sudo rm -f "$DESKTOP_DIR/$DESKTOP_NAME"
+        else
+            rm -f "$DESKTOP_DIR/$DESKTOP_NAME"
+        fi
+        echo "  removed: $DESKTOP_DIR/$DESKTOP_NAME"
+    fi
+    for size in "${ICON_SIZES[@]}"; do
+        ICON_FILE="$ICONS_BASE/$size/apps/$ICON_NAME"
+        if [ -f "$ICON_FILE" ]; then
+            if [ "$PREFIX" = "/usr/local/bin" ]; then
+                sudo rm -f "$ICON_FILE"
+            else
+                rm -f "$ICON_FILE"
+            fi
+            echo "  removed: $ICON_FILE"
         fi
     done
 
@@ -115,7 +151,7 @@ uninstall() {
     if [ "$REMOVE_ALL" = 1 ]; then
         echo "Fully uninstalled."
     else
-        echo "Binaries removed."
+        echo "Binaries and application launcher removed."
         if [ -d "$CONFIG_DIR" ]; then
             echo "Config preserved at $CONFIG_DIR (use --uninstall --all to remove)."
         fi
@@ -192,6 +228,34 @@ else
     install -Dm755 "$TMPDIR/trinity-ctl" "$PREFIX/trinity-ctl"
 fi
 echo "Binaries installed to $PREFIX"
+
+# Application launcher: desktop entry + hicolor PNG icons, installed by default
+echo "Installing application launcher..."
+if [ "$PREFIX" = "/usr/local/bin" ]; then
+    DESKTOP_DIR="$DESKTOP_DIR_SYSTEM"
+    ICONS_BASE="$ICONS_BASE_SYSTEM"
+    sudo install -Dm644 "$TMPDIR/packaging/$DESKTOP_NAME" "$DESKTOP_DIR/$DESKTOP_NAME"
+    for size in "${ICON_SIZES[@]}"; do
+        sudo install -Dm644 "$TMPDIR/packaging/icons/hicolor/$size/apps/$ICON_NAME" \
+            "$ICONS_BASE/$size/apps/$ICON_NAME"
+    done
+else
+    DESKTOP_DIR="$DESKTOP_DIR_USER"
+    ICONS_BASE="$ICONS_BASE_USER"
+    install -Dm644 "$TMPDIR/packaging/$DESKTOP_NAME" "$DESKTOP_DIR/$DESKTOP_NAME"
+    for size in "${ICON_SIZES[@]}"; do
+        install -Dm644 "$TMPDIR/packaging/icons/hicolor/$size/apps/$ICON_NAME" \
+            "$ICONS_BASE/$size/apps/$ICON_NAME"
+    done
+fi
+echo "Application launcher installed to $DESKTOP_DIR"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    if [ "$PREFIX" = "/usr/local/bin" ]; then
+        sudo update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
+    else
+        update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
+    fi
+fi
 
 # Optional: udev rule
 if [ "$WITH_UDEV" = 1 ]; then

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Trinity Mapper
+GenericName=Mouse button remapper
+Comment=Remap the Razer Naga Trinity's 12 side buttons
+Exec=trinity-gui
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=razer;mouse;buttons;remap;
+Icon=razer-trinity-mapper
