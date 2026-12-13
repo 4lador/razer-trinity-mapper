@@ -30,6 +30,7 @@ REMOVE_ALL=0
 BINARIES=(trinity-daemon trinity-gui trinity-ctl)
 
 UDEV_RULE="/usr/lib/udev/rules.d/60-trinity-mapper.rules"
+SYSUSERS_RULE="/usr/lib/sysusers.d/trinity-mapper.conf"
 SERVICE_FILE="$HOME/.config/systemd/user/trinity-mapper.service"
 CONFIG_DIR="$HOME/.config/razer-trinity-mapper"
 
@@ -117,11 +118,15 @@ uninstall() {
             echo "  removed: $SERVICE_FILE"
         fi
 
-        # Remove udev rule
+        # Remove udev rule and sysusers entry
         if [ -f "$UDEV_RULE" ]; then
             sudo rm -f "$UDEV_RULE"
             sudo udevadm control --reload 2>/dev/null || true
             echo "  removed: $UDEV_RULE"
+        fi
+        if [ -f "$SYSUSERS_RULE" ]; then
+            sudo rm -f "$SYSUSERS_RULE"
+            echo "  removed: $SYSUSERS_RULE (the uinput group itself is kept)"
         fi
 
         # Remove config (profiles + calibration)
@@ -261,6 +266,15 @@ fi
 if [ "$WITH_UDEV" = 1 ]; then
     echo "Installing udev rule..."
     sudo install -Dm644 "$TMPDIR/60-trinity-mapper.rules" /usr/lib/udev/rules.d/60-trinity-mapper.rules
+    # The rule's /dev/uinput fallback needs the uinput group, which
+    # does not exist on every distro: ship a sysusers entry and apply
+    # it right away.
+    if [ -f "$TMPDIR/sysusers.d/trinity-mapper.conf" ]; then
+        sudo install -Dm644 "$TMPDIR/sysusers.d/trinity-mapper.conf" "$SYSUSERS_RULE"
+        sudo systemd-sysusers 2>/dev/null || true
+        echo "uinput group: $SYSUSERS_RULE (add yourself with the GUI fix button"
+        echo "or: sudo usermod -aG uinput $USER, then log out and back in)"
+    fi
     sudo udevadm control --reload
     sudo udevadm trigger
 fi

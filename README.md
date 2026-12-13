@@ -143,16 +143,30 @@ sudo modprobe uinput
 echo uinput | sudo tee /etc/modules-load.d/uinput.conf   # at boot
 ```
 
-2. Device access comes from the udev rule — no group membership: the
-   Naga Trinity (1532:0067) is tagged `uaccess`, so logind grants the
-   active session access and revokes it on logout. `/dev/uinput` stays
-   covered by the `uinput` group fallback (recent systemd versions
-   already tag it with `uaccess`). If you used `--with-udev`, the rule
-   is already installed; otherwise:
+2. Device access comes from the udev rule — no group membership needed
+   for the mouse itself: the Naga Trinity (1532:0067) is tagged
+   `uaccess`, so logind grants the active session access and revokes
+   it on logout. For `/dev/uinput`, the daemon falls back to the
+   `uinput` group (recent systemd versions already tag `/dev/uinput`
+   with `uaccess`, but the tag only applies once your session is
+   active — the service starting at login can race it). If you used
+   `--with-udev`, the rule and the sysusers entry creating the group
+   are already installed; otherwise:
 
 ```bash
 sudo cp packaging/60-trinity-mapper.rules /etc/udev/rules.d/
+sudo cp packaging/sysusers.d/trinity-mapper.conf /usr/lib/sysusers.d/
+sudo systemd-sysusers
 sudo udevadm control --reload && sudo udevadm trigger
+```
+
+   Then add yourself to the group (takes effect at the next login) —
+   or let the GUI do it: when the daemon cannot access `/dev/uinput`,
+   the GUI shows a banner with a one-click fix that runs the same
+   commands through the system's polkit dialog:
+
+```bash
+sudo usermod -aG uinput $USER
 ```
 
 3. Log out and back in (udev/logind changes require a new session).
@@ -184,11 +198,14 @@ pkill -x trinity-daemon                       # daemon run by hand
 <details>
 <summary>"No such device" or "Permission denied" when starting the daemon</summary>
 
-The `uinput` module is not loaded or you lack permissions:
+The `uinput` module is not loaded or you lack permissions. The GUI
+detects both cases and offers a one-click fix (polkit dialog); by hand:
 
 ```bash
 lsmod | grep uinput           # check module
 sudo modprobe uinput          # load it
+sudo groupadd uinput          # group for the /dev/uinput fallback
+sudo usermod -aG uinput $USER # then log out and back in
 ```
 
 Also make sure the udev rule is installed (see

@@ -53,6 +53,8 @@ jobs:
           cp target/release/trinity-ctl dist/
           cp packaging/60-trinity-mapper.rules dist/
           cp packaging/trinity-mapper.service dist/
+          mkdir -p dist/sysusers.d
+          cp packaging/sysusers.d/trinity-mapper.conf dist/sysusers.d/
           mkdir -p dist/packaging/icons
           cp packaging/razer-trinity-mapper.desktop dist/packaging/
           cp -r packaging/icons/hicolor dist/packaging/icons/
