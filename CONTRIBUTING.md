@@ -6,7 +6,7 @@ Thank you for your interest in improving razer-trinity-mapper.
 
 Open an issue describing what happened, what you expected, and your
 environment (distribution, desktop, Wayland or X11). Include daemon logs
-(`journalctl --user -u trinity-mapper` or stderr) if relevant.
+(`journalctl --user -u trinity-mapper.service` or stderr) if relevant.
 
 ## Scope
 
@@ -35,7 +35,7 @@ git clone https://github.com/4lador/razer-trinity-mapper
 cd razer-trinity-mapper
 cargo build
 cargo test
-just check        # full suite (fmt, clippy, tests, architecture)
+just check        # full suite (fmt, clippy, tests, architecture, language)
 ```
 
 ## License
