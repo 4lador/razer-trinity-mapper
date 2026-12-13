@@ -65,24 +65,12 @@ now and at login).
 ### Other install methods
 
 <details>
-<summary>Fedora / openSUSE (OBS repository — from v0.3.0)</summary>
+<summary>Fedora / openSUSE (OBS repository — planned)</summary>
 
-Fedora (adjust the version in the URL):
-
-```bash
-sudo dnf config-manager addrepo --from-repofile=\
-https://download.opensuse.org/repositories/home:/4lador:/razer-trinity-mapper/Fedora_44/home:4lador:razer-trinity-mapper.repo
-sudo dnf install razer-trinity-mapper
-```
-
-openSUSE Tumbleweed:
-
-```bash
-sudo zypper ar -f https://download.opensuse.org/repositories/home:/4lador:/razer-trinity-mapper/openSUSE_Tumbleweed/home:4lador:razer-trinity-mapper.repo
-sudo zypper refresh && sudo zypper install razer-trinity-mapper
-```
-
-The udev rule and systemd user service are installed by the package.
+An OBS repository (`home:4lador:razer-trinity-mapper`) is planned but
+**not published yet** — the `dnf`/`zypper` instructions will appear here
+once it goes live. Meanwhile, use the installer or the `.deb` from the
+releases page.
 
 </details>
 
@@ -187,7 +175,6 @@ The daemon holds an exclusive grab. Stop it and the mouse returns to
 native mode:
 
 ```bash
-just service-stop                             # service installed (clone)
 systemctl --user stop trinity-mapper.service  # service installed
 pkill -x trinity-daemon                       # daemon run by hand
 ```
@@ -234,8 +221,8 @@ recalibration from Settings → Diagnostics.
    are swallowed; unmapped buttons keep the raw passthrough.
 5. The **active** toggle enables/disables remapping on the fly.
 
-Profiles live in `~/.config/razer-trinity-mapper/` (one TOML file per
-profile + `calibration.toml`).
+Profiles live in `~/.config/razer-trinity-mapper/profiles/` (one TOML
+file per profile), next to `calibration.toml`.
 
 ## Daemon service
 
@@ -246,9 +233,8 @@ manager.
 ### Enable it
 
 ```bash
-./install.sh --with-service   # installs and enables in one step
-# or, from a clone:
-just service-install
+./install.sh --with-service   # from a clone: installs and enables in one step
+just service-install          # development checkout, same effect
 ```
 
 Both run `daemon-reload` + `enable --now`: the service starts
@@ -257,11 +243,25 @@ it first — the device grab is exclusive, two instances conflict.
 
 ### Control it
 
+The unit is a plain systemd user unit — drive it with `systemctl`:
+
+```bash
+systemctl --user status trinity-mapper.service
+systemctl --user start trinity-mapper.service
+systemctl --user stop trinity-mapper.service
+```
+
+`trinity-ctl status` shows the daemon state in a compact form (device,
+enabled, profile, calibration) without touching the service.
+
+In a development checkout, `just` wraps the same commands and adds
+developer helpers:
+
 ```bash
 just service-status   # systemctl --user status trinity-mapper.service
-just service-start
-just service-stop     # systemd StopUnit — the safe way down
-just deploy           # rebuild, install binaries, restart if active
+just service-start    # systemctl --user start trinity-mapper.service
+just service-stop     # systemctl --user stop trinity-mapper.service
+just deploy           # dev helper: rebuild, install to ~/.local/bin, restart if active
 ```
 
 The GUI can drive the service too: a **Start the daemon** button
@@ -271,7 +271,8 @@ Diagnostics** has a restart button. Both go through D-Bus
 is not installed, the exact install commands are shown instead. There
 is deliberately **no stop button in the GUI**: `Restart=on-failure`
 does not relaunch a clean exit, so a stop belongs to the service
-manager (`just service-stop`), never to the daemon's shutdown request.
+manager (`systemctl --user stop trinity-mapper.service`), never to the
+daemon's shutdown request.
 
 ### Logs
 
@@ -288,25 +289,20 @@ Installed with the one-liner (no cloned repo)?
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/4lador/razer-trinity-mapper/main/install.sh \
-  | bash -s -- --uninstall          # remove binaries only
+  | bash -s -- --uninstall          # remove binaries + application launcher
 ```
 
 From a clone:
 
 ```bash
-./install.sh --uninstall          # remove binaries only
-./install.sh --uninstall --all    # remove everything (udev, systemd, config)
+./install.sh --uninstall          # remove binaries + application launcher
+./install.sh --uninstall --all    # also remove the udev rule, the service
+                                  # and the config (config asks first)
 ```
 
 ### Via pacman (AUR, when available)
 ```bash
 sudo pacman -R razer-trinity-mapper
-```
-
-### Via dnf / zypper (OBS package)
-```bash
-sudo dnf remove razer-trinity-mapper      # Fedora
-sudo zypper remove razer-trinity-mapper   # openSUSE
 ```
 
 ### Via apt (.deb)
@@ -315,7 +311,7 @@ sudo apt remove razer-trinity-mapper
 ```
 
 User config (`~/.config/razer-trinity-mapper/`) is never removed by
-pacman — delete it manually if you want a full cleanup.
+package managers — delete it manually if you want a full cleanup.
 
 ## Keyboard shortcuts
 
@@ -376,7 +372,7 @@ just test-integration                   # uinput tests (input/uinput groups)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 scripts/check-architecture.sh           # hexagonal dependency rule
-just check                              # all of the above
+just check                              # fmt + clippy + tests + arch + language
 ```
 
 ## Contributing
