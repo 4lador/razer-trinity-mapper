@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::AccessProblem;
+
 /// Request sent to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -48,6 +50,11 @@ pub struct Status {
     /// re-grab feature).
     #[serde(default)]
     pub recovering: bool,
+    /// Why the engine could not access `/dev/uinput`, when the daemon
+    /// knows — the GUI offers the matching fix (defaults to null for
+    /// daemons older than this field).
+    #[serde(default)]
+    pub access_hint: Option<AccessProblem>,
     pub error: Option<String>,
     /// When the error occurred, pre-formatted as `YYYY-MM-DD HH:MM:SS`.
     pub error_at: Option<String>,
@@ -148,6 +155,7 @@ mod tests {
             captured_count: 2,
             total_buttons: 12,
             recovering: false,
+            access_hint: Some(AccessProblem::UinputPermissionDenied),
             error: None,
             error_at: None,
         };
@@ -168,7 +176,29 @@ mod tests {
             panic!("expected status");
         };
         assert!(!status.recovering);
+        assert_eq!(status.access_hint, None);
         assert_eq!(status.error, None);
+    }
+
+    #[test]
+    fn access_hint_roundtrips_snake_case() {
+        let response = Response::Status(Status {
+            device_present: true,
+            enabled: false,
+            calibrated: true,
+            profile: Some("default".into()),
+            calibrating: false,
+            current_button: None,
+            captured_count: 0,
+            total_buttons: 12,
+            recovering: false,
+            access_hint: Some(AccessProblem::UinputModuleMissing),
+            error: None,
+            error_at: None,
+        });
+        let json = encode_response(&response);
+        assert!(json.contains("\"access_hint\":\"uinput_module_missing\""));
+        assert_eq!(decode_response(&json).unwrap(), response);
     }
 
     #[test]

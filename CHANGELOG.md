@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- One-click fix in the GUI when the daemon reports a `/dev/uinput`
+  access problem: the banner detects a missing `uinput` group or a
+  missing kernel module and runs the matching privileged commands
+  through the system's polkit dialog (`groupadd`/`usermod` or
+  `modprobe` + optional boot persistence).
+- `sysusers.d` entry shipped with the udev rule: the `uinput` group
+  the rule needs is now created by `systemd-sysusers` (install script,
+  `.deb`, AUR, RPM) instead of silently missing on distros that do not
+  ship it.
+
+### Changed
+
+- The daemon retries a failed engine start on its own (bootstrap and
+  enable), with the capped backoff for about 48 s: the udev/logind ACL
+  race at login heals itself instead of leaving the engine "disabled"
+  until the next GUI toggle. A device lost while running still retries
+  forever.
+- Fail-open: after five consecutive engine errors, the daemon stops
+  the engine and releases the grab — a broken engine never leaves a
+  dead mouse behind — and logs the first occurrence of each distinct
+  error to the journal (previously silent).
+- Clean shutdown on SIGTERM/SIGINT (systemctl stop): the engine is
+  stopped and the socket removed, instead of leaving a stale socket
+  file behind.
+- A second daemon instance refuses to start while another one owns
+  the IPC socket, instead of stealing it and fighting over the mouse.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

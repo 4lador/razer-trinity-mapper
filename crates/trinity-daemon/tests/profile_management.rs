@@ -390,6 +390,7 @@ fn every_response_variant_roundtrips_through_json() {
         captured_count: 2,
         total_buttons: 12,
         recovering: false,
+        access_hint: None,
         error: None,
         error_at: None,
     };

@@ -4,6 +4,7 @@
 //! generics — pure dependency injection without a framework. The daemon
 //! and GUI are thin delivery mechanisms that delegate here.
 
+pub mod access_fix;
 pub mod engine_control;
 pub mod profile;
 pub mod recovery;

@@ -1,6 +1,6 @@
 # Maintainer: 4lador
 pkgname=razer-trinity-mapper
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Fast, native remapper for the Razer Naga Trinity's 12 side buttons on Linux"
 arch=('x86_64')
@@ -28,6 +28,8 @@ package() {
     install -Dm755 target/release/trinity-ctl "$pkgdir/usr/bin/trinity-ctl"
     install -Dm644 packaging/60-trinity-mapper.rules \
         "$pkgdir/usr/lib/udev/rules.d/60-trinity-mapper.rules"
+    install -Dm644 packaging/sysusers.d/trinity-mapper.conf \
+        "$pkgdir/usr/lib/sysusers.d/trinity-mapper.conf"
     sed -i 's|%h/.local/bin/trinity-daemon|/usr/bin/trinity-daemon|' \
         packaging/trinity-mapper.service
     install -Dm644 packaging/trinity-mapper.service \

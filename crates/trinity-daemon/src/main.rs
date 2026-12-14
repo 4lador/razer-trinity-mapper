@@ -41,11 +41,21 @@ fn main() {
         }
     }
 
+    // Clean teardown on termination: block SIGTERM/SIGINT before any
+    // thread exists (every thread inherits the mask), then let the
+    // signaler thread turn them into IPC shutdown requests — engine
+    // stop, mirror destroy, socket removal.
+    trinity_infra::shutdown::block_termination_signals();
     let server = Server::new(config);
     eprintln!(
         "trinity-daemon: starting, socket {}",
         server.socket_path().display()
     );
+    if let Err(err) =
+        trinity_infra::shutdown::spawn_shutdown_signaler(server.socket_path().to_path_buf())
+    {
+        eprintln!("trinity-daemon: {err}");
+    }
     if let Err(err) = server.run() {
         eprintln!("trinity-daemon: exiting on error: {err}");
         std::process::exit(1);

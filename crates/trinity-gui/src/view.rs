@@ -1,10 +1,12 @@
 //! UI rendering: 3x4 grid, profile panel, calibration, capture.
 
 use iced::widget::{
-    button, column, container, mouse_area, pick_list, row, scrollable, text, text_input, toggler,
+    button, checkbox, column, container, mouse_area, pick_list, row, scrollable, text, text_input,
+    toggler,
 };
 use iced::{Alignment, Color, Element, Length, Padding};
 
+use trinity_app::error::AccessProblem;
 use trinity_app::ipc::{ProfileDto, Status};
 use trinity_app::use_cases::service::{SERVICE_INSTALL_COMMANDS, ServiceAction};
 
@@ -665,23 +667,35 @@ fn main_view<'a>(app: &'a App, status: &'a Status) -> Element<'a, Message> {
     if let Some(button) = app.editing {
         return capture_overlay(app, button);
     }
+    let banner = engine_state_banner(app, status);
     if !status.calibrated {
-        return column![
-            text(t!("panel.first_use_text").to_string())
-                .size(14)
-                .color(theme::TEXT_DIM)
-        ]
-        .spacing(12)
-        .into();
+        let mut content = column![];
+        if let Some(banner) = banner {
+            content = content.push(banner);
+        }
+        return content
+            .push(
+                text(t!("panel.first_use_text").to_string())
+                    .size(14)
+                    .color(theme::TEXT_DIM),
+            )
+            .spacing(12)
+            .width(Length::Fill)
+            .into();
     }
     let sizes = responsive_sizes(app.window_width);
     let toolbar = profile_toolbar(app);
     let centered_grid = container(grid(app, sizes))
         .width(Length::Fill)
         .center_x(Length::Fill);
+    let mut content = column![].spacing(sizes.toolbar_spacing);
+    if let Some(banner) = banner {
+        content = content.push(banner);
+    }
     let inner = container(
-        column![toolbar, centered_grid]
-            .spacing(sizes.toolbar_spacing)
+        content
+            .push(toolbar)
+            .push(centered_grid)
             .width(Length::Fill)
             .align_x(Alignment::Center),
     )
@@ -690,6 +704,180 @@ fn main_view<'a>(app: &'a App, status: &'a Status) -> Element<'a, Message> {
     container(inner)
         .width(Length::Fill)
         .center_x(Length::Fill)
+        .into()
+}
+
+/// Banner shown while the engine cannot run and the user should act:
+/// an access problem (with the one-click fix) or a stopped engine
+/// (fail-open, or a start failure without a typed hint). Hidden
+/// while the daemon is still trying on its own (recovering) or while
+/// calibrating.
+fn engine_state_banner<'a>(app: &'a App, status: &'a Status) -> Option<Element<'a, Message>> {
+    if status.enabled || status.calibrating || status.recovering {
+        return None;
+    }
+    if let Some(problem) = app.access_fixed {
+        return Some(access_success_banner(problem));
+    }
+    match status.access_hint {
+        Some(hint) => Some(access_fix_banner(app, hint)),
+        None => status.error.as_ref().map(|error| stopped_banner(error)),
+    }
+}
+
+/// Terminal equivalent of the one-click fix.
+fn access_commands(hint: AccessProblem) -> Element<'static, Message> {
+    let lines = match hint {
+        AccessProblem::UinputPermissionDenied => {
+            "# as root, then log out and back in:\nsudo groupadd uinput\nsudo usermod -aG uinput $USER"
+        }
+        AccessProblem::UinputModuleMissing => {
+            "sudo modprobe uinput\necho uinput | sudo tee /etc/modules-load.d/uinput.conf"
+        }
+    };
+    container(
+        text(lines.to_owned())
+            .size(12)
+            .font(iced::Font::MONOSPACE)
+            .color(theme::TEXT),
+    )
+    .padding(12)
+    .into()
+}
+
+fn access_fix_banner<'a>(app: &'a App, hint: AccessProblem) -> Element<'a, Message> {
+    let (title, body) = match hint {
+        AccessProblem::UinputPermissionDenied => (
+            t!("access.perm_title").to_string(),
+            t!("access.perm_body").to_string(),
+        ),
+        AccessProblem::UinputModuleMissing => (
+            t!("access.module_title").to_string(),
+            t!("access.module_body").to_string(),
+        ),
+    };
+    let fix = row![
+        button(
+            text(t!("access.fix_button").to_string())
+                .size(13)
+                .color(Color::BLACK),
+        )
+        .on_press(Message::FixAccess(hint))
+        .style(theme::primary)
+        .padding(Padding::new(9.0).horizontal(16.0)),
+        button(
+            text(t!("access.show_commands").to_string())
+                .size(13)
+                .color(theme::TEXT)
+        )
+        .on_press(Message::ToggleAccessCommands)
+        .style(theme::secondary)
+        .padding(Padding::new(9.0).horizontal(14.0)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let mut content = column![
+        text(title).size(15).font(semibold()).color(theme::WARNING),
+        text(body).size(13).color(theme::TEXT_DIM),
+        fix,
+    ]
+    .spacing(9)
+    .width(Length::Fill);
+
+    if hint == AccessProblem::UinputModuleMissing {
+        content = content.push(
+            checkbox(app.access_persist)
+                .label(t!("access.persist").to_string())
+                .on_toggle(|_| Message::ToggleAccessPersist)
+                .size(13),
+        );
+    }
+    if app.access_show_commands {
+        content = content.push(access_commands(hint));
+    }
+    content = content.push(
+        text(t!("access.note").to_string())
+            .size(11)
+            .color(theme::TEXT_DIM),
+    );
+
+    container(content)
+        .style(theme::card)
+        .padding(iced::Padding {
+            top: 14.0,
+            bottom: 14.0,
+            left: 16.0,
+            right: 16.0,
+        })
+        .into()
+}
+
+fn access_success_banner(problem: AccessProblem) -> Element<'static, Message> {
+    let body = match problem {
+        AccessProblem::UinputPermissionDenied => t!("access.perm_success").to_string(),
+        AccessProblem::UinputModuleMissing => t!("access.module_success").to_string(),
+    };
+    let header = row![
+        text(t!("access.success_title").to_string())
+            .size(15)
+            .font(semibold())
+            .color(theme::ACCENT)
+            .width(Length::Fill),
+        button(text("✕").size(14).color(theme::TEXT_DIM))
+            .on_press(Message::DismissAccessFixed)
+            .style(theme::delete_button)
+            .padding(6.0),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let content = column![header, text(body).size(13).color(theme::TEXT_DIM)]
+        .spacing(9)
+        .width(Length::Fill);
+
+    container(content)
+        .style(theme::card)
+        .padding(iced::Padding {
+            top: 14.0,
+            bottom: 14.0,
+            left: 16.0,
+            right: 16.0,
+        })
+        .into()
+}
+
+/// Fail-open / start-failure banner: the engine is stopped, the mouse
+/// works in passthrough, one click re-arms it.
+fn stopped_banner(error: &str) -> Element<'_, Message> {
+    let retry = button(
+        text(t!("stopped.retry").to_string())
+            .size(13)
+            .color(Color::BLACK),
+    )
+    .on_press(Message::ToggleEnabled(true))
+    .style(theme::primary)
+    .padding(Padding::new(9.0).horizontal(16.0));
+
+    let content = column![
+        text(t!("stopped.title").to_string())
+            .size(15)
+            .font(semibold())
+            .color(theme::DANGER),
+        text(error.to_string()).size(13).color(theme::TEXT_DIM),
+        retry,
+    ]
+    .spacing(9)
+    .width(Length::Fill);
+
+    container(content)
+        .style(theme::card)
+        .padding(iced::Padding {
+            top: 14.0,
+            bottom: 14.0,
+            left: 16.0,
+            right: 16.0,
+        })
         .into()
 }
 
