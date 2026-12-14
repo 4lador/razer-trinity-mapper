@@ -116,6 +116,7 @@ fn request_shutdown(socket: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixListener;
 
     #[test]
     fn shutdown_request_reaches_a_live_listener() {
