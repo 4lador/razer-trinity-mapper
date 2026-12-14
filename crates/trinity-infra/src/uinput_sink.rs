@@ -1,6 +1,12 @@
-use trinity_app::error::AppError;
+use std::io::ErrorKind;
+
+use trinity_app::error::{AccessProblem, AppError};
 use trinity_app::event::Action;
 use trinity_app::ports::{Caps, OutputEventSink};
+
+/// Path of the uinput control device (same node the evdev crate
+/// opens internally).
+const UINPUT_PATH: &str = "/dev/uinput";
 
 /// uinput sink: virtual mirror device receiving the actions.
 pub struct UinputSink {
@@ -23,6 +29,27 @@ fn port_err(context: &str, err: impl std::fmt::Display) -> AppError {
     AppError::Port(format!("{context} : {err}"))
 }
 
+/// Maps a failed `/dev/uinput` open to the access problem the GUI can
+/// remediate, or `None` when the error is something else (reported as
+/// a plain port error).
+fn classify_uinput_open(err: &std::io::Error) -> Option<AccessProblem> {
+    match err.kind() {
+        ErrorKind::PermissionDenied => Some(AccessProblem::UinputPermissionDenied),
+        ErrorKind::NotFound => Some(AccessProblem::UinputModuleMissing),
+        _ => None,
+    }
+}
+
+/// Probes `/dev/uinput` write access before building the mirror, so
+/// the failure is typed (group missing vs module not loaded) instead
+/// of an opaque builder error.
+fn uinput_access_problem() -> Option<AccessProblem> {
+    match std::fs::OpenOptions::new().write(true).open(UINPUT_PATH) {
+        Ok(_) => None,
+        Err(err) => classify_uinput_open(&err),
+    }
+}
+
 fn raw_event(event_type: u16, code: u16, value: i32) -> Option<evdev::InputEvent> {
     match evdev::EventType(event_type) {
         evdev::EventType::KEY => Some(evdev::KeyEvent::new(evdev::KeyCode(code), value).into()),
@@ -38,6 +65,9 @@ fn raw_event(event_type: u16, code: u16, value: i32) -> Option<evdev::InputEvent
 
 impl OutputEventSink for UinputSink {
     fn create(&mut self, name: &str, caps: &Caps) -> Result<(), AppError> {
+        if let Some(problem) = uinput_access_problem() {
+            return Err(AppError::Access(problem));
+        }
         let mut builder = evdev::uinput::VirtualDevice::builder()
             .map_err(|err| port_err("/dev/uinput access", err))?
             .name(name);
@@ -112,6 +142,30 @@ impl OutputEventSink for UinputSink {
 mod tests {
     use super::*;
     use trinity_core::key::KeyCode;
+
+    #[test]
+    fn permission_denied_maps_to_the_uinput_group_hint() {
+        assert_eq!(
+            classify_uinput_open(&std::io::Error::from(ErrorKind::PermissionDenied)),
+            Some(AccessProblem::UinputPermissionDenied)
+        );
+    }
+
+    #[test]
+    fn missing_node_maps_to_the_module_hint() {
+        assert_eq!(
+            classify_uinput_open(&std::io::Error::from(ErrorKind::NotFound)),
+            Some(AccessProblem::UinputModuleMissing)
+        );
+    }
+
+    #[test]
+    fn other_open_errors_stay_untyped() {
+        assert_eq!(
+            classify_uinput_open(&std::io::Error::from(ErrorKind::BrokenPipe)),
+            None
+        );
+    }
 
     #[test]
     fn emit_without_create_is_rejected() {

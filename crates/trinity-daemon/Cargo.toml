@@ -33,6 +33,7 @@ assets = [
     ["target/release/trinity-ctl", "usr/bin/", "755"],
     ["target/release/trinity-gui", "usr/bin/", "755"],
     ["../../packaging/60-trinity-mapper.rules", "usr/lib/udev/rules.d/", "644"],
+    ["../../packaging/sysusers.d/trinity-mapper.conf", "usr/lib/sysusers.d/", "644"],
     ["../../packaging/trinity-mapper-system.service", "usr/lib/systemd/user/trinity-mapper.service", "644"],
     ["../../packaging/razer-trinity-mapper.desktop", "usr/share/applications/", "644"],
     ["../../packaging/icons/hicolor/256x256/apps/razer-trinity-mapper.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
